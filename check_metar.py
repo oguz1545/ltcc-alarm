@@ -110,13 +110,15 @@ def check_ack(cfg, since_epoch):
 def get_metar():
     try:
         txt = http_get(f"https://aviationweather.gov/api/data/metar?ids={STATION}&format=raw")
-        m = re.search(rf"{STATION} \d{{6}}Z[^\n]*", txt)
+        m = re.search(rf"{STATION} \d{{6}}Z[^
+]*", txt)
         if m:
             return m.group(0).strip()
     except Exception as e:
         print("Resmi METAR kaynağı hatası:", e)
     html = http_get(f"https://tr.allmetsat.com/metar-taf/turkiye.php?icao={STATION}")
-    m = re.search(rf"{STATION} \d{{6}}Z[^\n<]*", html)
+    m = re.search(rf"{STATION} \d{{6}}Z[^
+<]*", html)
     if not m:
         raise RuntimeError("METAR bulunamadı")
     return m.group(0).strip()
@@ -133,7 +135,8 @@ def get_taf():
         print("Resmi TAF kaynağı hatası:", e)
     try:
         html = http_get(f"https://tr.allmetsat.com/metar-taf/turkiye.php?icao={STATION}")
-        m = re.search(rf"{STATION} \d{{6}}Z \d{{4}}/\d{{4}}[^\n<]*", html)
+        m = re.search(rf"{STATION} \d{{6}}Z \d{{4}}/\d{{4}}[^
+<]*", html)
         if m:
             return m.group(0).strip()
     except Exception as e:
@@ -295,7 +298,8 @@ def format_vis_message(vis, metar=None, taf=None, top=None, note=None):
     if taf and not metar:
         lines.append("")
         lines.append(taf)
-    return "\n".join(lines)
+    return "
+".join(lines)
 
 
 # ----------------------------------------------------------------- durum dosyası (kişi başına)
@@ -468,7 +472,8 @@ def handle_taf(cfg, state, taf, cur_vis=None):
     lines.extend(a["line"] for a in new)
     lines.append("")
     lines.append(taf)
-    notify(cfg, f"{STATION} TAF BEKLENTİSİ: görüş {low} m", "\n".join(lines), 4, ["crystal_ball"])
+    notify(cfg, f"{STATION} TAF BEKLENTİSİ: görüş {low} m", "
+".join(lines), 4, ["crystal_ball"])
     state["taf_keys"] = (state["taf_keys"] + [a["key"] for a in new])[-60:]
 
 
