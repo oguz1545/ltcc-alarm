@@ -248,6 +248,27 @@ def taf_low_groups(taf, now, top):
     return out
 
 
+# ----------------------------------------------------------------- mesaj biçimleme
+def format_vis_message(vis, metar=None, taf=None, top=None, note=None):
+    """Önce anlık görüş, sonra varsa TAF beklentisi, en altta ham METAR/TAF."""
+    lines = [f"Şu anda anlık görüş: {vis} m" if vis is not None else "Şu anda anlık görüş: bilinmiyor"]
+    if note:
+        lines.append(note)
+    if taf and top is not None:
+        lows = taf_low_groups(taf, datetime.datetime.now(UTC), top)
+        if lows:
+            lines.append("")
+            lines.append("Beklenen görüş (TAF - TSİ):")
+            lines.extend(item["line"] for item in lows)
+    if metar:
+        lines.append("")
+        lines.append(metar)
+    if taf and not metar:
+        lines.append("")
+        lines.append(taf)
+    return "\n".join(lines)
+
+
 # ----------------------------------------------------------------- durum dosyası (kişi başına)
 def default_state():
     return {"enabled": True, "ctl_ts": 0, "level": 0, "acked": False,
@@ -293,15 +314,17 @@ def apply_commands(cfg, state):
 
 
 # ----------------------------------------------------------------- günlük mesaj
-def heartbeat(cfg, state, metar=None, vis=None):
+def heartbeat(cfg, state, metar=None, vis=None, taf=None):
     now = datetime.datetime.now(UTC)
     today = now.strftime("%Y-%m-%d")
     if now.hour < HEARTBEAT_HOUR_UTC or state["hb"] == today:
         return
     if state["enabled"]:
-        notify(cfg, "Sistem çalışıyor",
-               f"{STATION} görüş takibi AÇIK. Son görüş: {vis} m (eşik {cfg['top']} m).\n{metar}",
-               2, ["white_check_mark"], [BTN_OFF(cfg)])
+        msg = format_vis_message(
+            vis, metar=metar, taf=taf, top=cfg["top"],
+            note=f"Takip AÇIK (eşik {cfg['top']} m)."
+        )
+        notify(cfg, "Sistem çalışıyor", msg, 2, ["white_check_mark"], [BTN_OFF(cfg)])
         state["hb"] = today
     # Takip kapalıyken hiçbir bildirim gönderilmez.
 
@@ -312,14 +335,16 @@ def level_of(vis, levels):
     return sum(1 for t in levels if vis <= t)
 
 
-def send_alert(cfg, prefix, vis, metar):
+def send_alert(cfg, prefix, vis, metar, taf=None):
     lvl = level_of(vis, cfg["levels"])
-    notify(cfg, f"{STATION} {prefix}: {vis} m",
-           f"Görüş {vis} m ({cfg['levels'][lvl - 1]} m ve altı).\n{metar}",
-           5, ["warning", "fog"], [ACK(cfg)])
+    msg = format_vis_message(
+        vis, metar=metar, taf=taf, top=cfg["top"],
+        note=f"Eşik bilgisi: {cfg['levels'][lvl - 1]} m ve altı."
+    )
+    notify(cfg, f"{STATION} {prefix}: {vis} m", msg, 5, ["warning", "fog"], [ACK(cfg)])
 
 
-def handle_metar(cfg, state, metar, vis):
+def handle_metar(cfg, state, metar, vis, taf=None):
     levels = cfg["levels"]
     obs = metar.split()[1]
     lvl = level_of(vis, levels)
@@ -330,28 +355,35 @@ def handle_metar(cfg, state, metar, vis):
 
     if lvl == 0:
         if old > 0:
-            notify(cfg, f"{STATION} görüş düzeldi: {vis} m",
-                   f"Görüş {levels[0]} m'nin üstüne çıktı.\n{metar}", 3, ["white_check_mark"])
+            msg = format_vis_message(
+                vis, metar=metar, taf=taf, top=cfg["top"],
+                note=f"Görüş {levels[0]} m'nin üstüne çıktı."
+            )
+            notify(cfg, f"{STATION} görüş düzeldi: {vis} m", msg, 3, ["white_check_mark"])
         state.update(level=0, acked=False)
     else:
         if lvl > old:                                   # bir alt banda düştü
-            send_alert(cfg, "GÖRÜŞ DÜŞTÜ", vis, metar)
+            send_alert(cfg, "GÖRÜŞ DÜŞTÜ", vis, metar, taf=taf)
             state.update(acked=False, alert_start=now_ts)
             sent = True
         elif lvl < old:                                 # üst banda yükseldi, hâlâ eşiğin altında
-            notify(cfg, f"{STATION} görüş yükseldi: {vis} m",
-                   f"Görüş {levels[lvl]} m'nin üstüne çıktı (şu an {levels[lvl - 1]} m ve altı).\n{metar}",
-                   3, ["information_source"])
+            msg = format_vis_message(
+                vis, metar=metar, taf=taf, top=cfg["top"],
+                note=f"Görüş {levels[lvl]} m'nin üstüne çıktı (şu an {levels[lvl - 1]} m ve altı)."
+            )
+            notify(cfg, f"{STATION} görüş yükseldi: {vis} m", msg, 3, ["information_source"])
             sent = True
         elif new_metar and lvl == len(levels) and vis != state["last_vis"]:
             # en alt bantta her değişim bildirilir
             if vis < state["last_vis"]:
-                send_alert(cfg, "GÖRÜŞ DAHA DA DÜŞTÜ", vis, metar)
+                send_alert(cfg, "GÖRÜŞ DAHA DA DÜŞTÜ", vis, metar, taf=taf)
                 state.update(acked=False, alert_start=now_ts)
             else:
-                notify(cfg, f"{STATION} görüş yükseldi: {vis} m",
-                       f"Görüş {vis} m (önceki: {state['last_vis']} m).\n{metar}",
-                       3, ["information_source"])
+                msg = format_vis_message(
+                    vis, metar=metar, taf=taf, top=cfg["top"],
+                    note=f"Önceki görüş: {state['last_vis']} m."
+                )
+                notify(cfg, f"{STATION} görüş yükseldi: {vis} m", msg, 3, ["information_source"])
             sent = True
         state["level"] = lvl
 
@@ -359,21 +391,26 @@ def handle_metar(cfg, state, metar, vis):
             if check_ack(cfg, state["alert_start"]):
                 state["acked"] = True
             else:
-                send_alert(cfg, "GÖRÜŞ HÂLÂ DÜŞÜK", vis, metar)
+                send_alert(cfg, "GÖRÜŞ HÂLÂ DÜŞÜK", vis, metar, taf=taf)
 
     state.update(last_obs=obs, last_vis=vis)
 
 
-def handle_taf(cfg, state, taf):
+def handle_taf(cfg, state, taf, cur_vis=None):
     now = datetime.datetime.now(UTC)
     new = [a for a in taf_low_groups(taf, now, cfg["top"]) if a["key"] not in state["taf_keys"]]
     if not new:
         return
     low = min(a["vis"] for a in new)
-    notify(cfg, f"{STATION} TAF BEKLENTİSİ: görüş {low} m",
-           "Eşiğin altında görüş bekleniyor (saatler Türkiye saati):\n"
-           + "\n".join(a["line"] for a in new) + f"\n\n{taf}",
-           4, ["crystal_ball"])
+    lines = [
+        f"Şu anda anlık görüş: {cur_vis} m" if cur_vis is not None else "Şu anda anlık görüş: kontrol edilmedi",
+        "",
+        "Beklenen görüş (TAF - TSİ):",
+    ]
+    lines.extend(a["line"] for a in new)
+    lines.append("")
+    lines.append(taf)
+    notify(cfg, f"{STATION} TAF BEKLENTİSİ: görüş {low} m", "\n".join(lines), 4, ["crystal_ball"])
     state["taf_keys"] = (state["taf_keys"] + [a["key"] for a in new])[-60:]
 
 
@@ -421,14 +458,14 @@ def main():
                 heartbeat(cfg, state)
                 continue
             metar, vis = metar_vis()
+            taf = taf_text()
             if metar is None:
                 continue
-            heartbeat(cfg, state, metar, vis)
+            heartbeat(cfg, state, metar, vis, taf=taf)
             if vis is not None:
-                handle_metar(cfg, state, metar, vis)
-            taf = taf_text()
+                handle_metar(cfg, state, metar, vis, taf=taf)
             if taf:
-                handle_taf(cfg, state, taf)
+                handle_taf(cfg, state, taf, cur_vis=vis)
         except Exception as e:
             print(cfg["name"], ": hata:", e)
 
