@@ -2,8 +2,8 @@
  "Ben": {
   "acked": false,
   "alert_start": 0,
-  "ctl_ts": 1796630388,
-  "enabled": false,
+  "ctl_ts": 1796631192,
+  "enabled": true,
   "hb": "2026-12-07",
   "last_obs": "070750Z",
   "last_vis": 9999,
