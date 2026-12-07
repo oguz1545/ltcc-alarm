@@ -1,0 +1,13 @@
+{
+ "Ben": {
+  "acked": false,
+  "alert_start": 0,
+  "ctl_ts": 1796625725,
+  "enabled": false,
+  "hb": "2026-12-07",
+  "last_obs": "",
+  "last_vis": 99999,
+  "level": 0,
+  "taf_keys": []
+ }
+}
