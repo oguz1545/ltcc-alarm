@@ -10,6 +10,11 @@ import urllib.request
 # ===================== AYARLAR (sadece burayı değiştir) =====================
 STATION = "LTCC"
 
+# TEST MODU: True iken ilk çalışmada 9999 m dahil bilgi verir; sonraki
+# kontrollerde yeni METAR/SPECI geldiğinde veya görüş değiştiğinde bildirir.
+# Eski eşik sistemine dönmek için False yap veya yedek dosyanı yapıştır.
+TEST_FOLLOW_ALL_CHANGES = True
+
 # Her kişinin kendi ntfy konusu (topic) olur. Herkes kendi alarmını ve kendi
 # AÇ/KAPAT butonunu kullanır, kimse kimseyi etkilemez.
 # Konu adları TAHMİN EDİLEMEYECEK uzunlukta ve herkes için FARKLI olmalı.
@@ -153,6 +158,30 @@ def vis_from_tokens(tokens):
 
 def parse_visibility(metar):
     return vis_from_tokens(metar.split()[2:])
+
+
+def obs_tr_time(obs_tok, now):
+    """DDHHMMZ gözlem saatini TSİ (HH.MM) formatına çevirir."""
+    m = re.fullmatch(r"(\d{2})(\d{2})(\d{2})Z", obs_tok)
+    if not m:
+        return obs_tok
+    dd, hh, mm = int(m[1]), int(m[2]), int(m[3])
+    best = None
+    for off in (0, 1, -1):
+        y, mo = now.year, now.month + off
+        if mo == 13:
+            y, mo = y + 1, 1
+        if mo == 0:
+            y, mo = y - 1, 12
+        try:
+            c = datetime.datetime(y, mo, dd, tzinfo=UTC) + datetime.timedelta(hours=hh, minutes=mm)
+        except ValueError:
+            continue
+        if best is None or abs(c - now) < abs(best - now):
+            best = c
+    if best is None:
+        return obs_tok
+    return (best + TR_OFFSET).strftime("%H.%M")
 
 
 def parse_taf(taf):
@@ -347,9 +376,38 @@ def send_alert(cfg, prefix, vis, metar, taf=None):
 def handle_metar(cfg, state, metar, vis, taf=None):
     levels = cfg["levels"]
     obs = metar.split()[1]
+    new_metar = obs != state["last_obs"]
+    now_dt = datetime.datetime.now(UTC)
+
+    if TEST_FOLLOW_ALL_CHANGES:
+        tr_clock = obs_tr_time(obs, now_dt)
+        first_run = not state["last_obs"]
+        vis_changed = (not first_run) and (vis != state["last_vis"])
+
+        if first_run:
+            msg = format_vis_message(
+                vis, metar=metar, taf=taf, top=cfg["top"],
+                note=f"İlk kontrol (METAR saati TSİ {tr_clock})."
+            )
+            notify(cfg, f"{STATION} ilk durum: {vis} m", msg, 3, ["eyes"], [ACK(cfg)])
+        elif new_metar:
+            msg = format_vis_message(
+                vis, metar=metar, taf=taf, top=cfg["top"],
+                note=f"Yeni METAR/SPECI (TSİ {tr_clock})."
+            )
+            notify(cfg, f"{STATION} yeni METAR ({tr_clock}): {vis} m", msg, 4, ["eyes"], [ACK(cfg)])
+        elif vis_changed:
+            msg = format_vis_message(
+                vis, metar=metar, taf=taf, top=cfg["top"],
+                note=f"Görüş değişti (önceki: {state['last_vis']} m, TSİ {tr_clock})."
+            )
+            notify(cfg, f"{STATION} görüş değişti: {vis} m", msg, 4, ["warning"], [ACK(cfg)])
+
+        state.update(last_obs=obs, last_vis=vis, level=0, acked=False)
+        return
+
     lvl = level_of(vis, levels)
     old = state["level"]
-    new_metar = obs != state["last_obs"]
     now_ts = int(time.time())
     sent = False
 
