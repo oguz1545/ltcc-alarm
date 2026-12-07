@@ -1,0 +1,38 @@
+name: LTCC gorus kontrol
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # her 10 dakikada bir
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Test bildirimi gonder (1 yaz)"
+        required: false
+        default: "0"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: metar
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: METAR kontrol
+        env:
+          TEST: ${{ github.event.inputs.test }}
+          NTFY_PEOPLE: ${{ secrets.NTFY_PEOPLE }}
+        run: python check_metar.py
+      - name: Durumu kaydet
+        run: |
+          git config user.name "metar-bot"
+          git config user.email "metar-bot@users.noreply.github.com"
+          git add state.json || true
+          git diff --staged --quiet || (git commit -m "durum guncelle" && git push)
