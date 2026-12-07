@@ -302,10 +302,8 @@ def heartbeat(cfg, state, metar=None, vis=None):
         notify(cfg, "Sistem çalışıyor",
                f"{STATION} görüş takibi AÇIK. Son görüş: {vis} m (eşik {cfg['top']} m).\n{metar}",
                2, ["white_check_mark"], [BTN_OFF(cfg)])
-    else:
-        notify(cfg, "Takip kapalı", "Nöbet günü takibi açmak için butona bas.",
-               1, ["zzz"], [BTN_ON(cfg)])
-    state["hb"] = today
+        state["hb"] = today
+    # Takip kapalıyken hiçbir bildirim gönderilmez.
 
 
 # ----------------------------------------------------------------- METAR mantığı
