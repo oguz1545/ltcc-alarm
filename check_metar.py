@@ -107,19 +107,42 @@ def check_ack(cfg, since_epoch):
 
 
 # ----------------------------------------------------------------- METAR / TAF çekme
+def _obs_key(report, now):
+    """Rapordaki DDHHMMZ gözlem zamanını gerçek UTC zamanına çevirir."""
+    m = re.search(r"\b(\d{2})(\d{2})(\d{2})Z\b", report)
+    if not m:
+        return None
+    return abs_time((int(m[1]), int(m[2]), int(m[3])), now)
+
+
 def get_metar():
+    """İki kaynaktan da okur, TAF satırlarını eler ve EN YENİ gözlemi döndürür."""
+    now = datetime.datetime.now(UTC)
+    reports = []
     try:
-        txt = http_get(f"https://aviationweather.gov/api/data/metar?ids={STATION}&format=raw")
-        m = re.search(rf"{STATION} \d{{6}}Z[^\n]*", txt)
-        if m:
-            return m.group(0).strip()
+        txt = http_get(f"https://aviationweather.gov/api/data/metar?ids={STATION}&format=raw&hours=3")
+        reports += re.findall(rf"{STATION} \d{{6}}Z[^\n]*", txt)
     except Exception as e:
         print("Resmi METAR kaynağı hatası:", e)
-    html = http_get(f"https://tr.allmetsat.com/metar-taf/turkiye.php?icao={STATION}")
-    m = re.search(rf"{STATION} \d{{6}}Z[^\n<]*", html)
-    if not m:
+    try:
+        html = http_get(f"https://tr.allmetsat.com/metar-taf/turkiye.php?icao={STATION}")
+        reports += re.findall(rf"{STATION} \d{{6}}Z[^\n<]*", html)
+    except Exception as e:
+        print("Yedek METAR kaynağı hatası:", e)
+    best, best_t = None, None
+    for r in reports:
+        r = r.strip()
+        parts = r.split()
+        if len(parts) > 2 and re.fullmatch(r"\d{4}/\d{4}", parts[2]):
+            continue                                   # bu bir TAF, METAR değil
+        t = _obs_key(r, now)
+        if t is None or t > now + datetime.timedelta(hours=1):
+            continue
+        if best_t is None or t > best_t:
+            best, best_t = r, t
+    if not best:
         raise RuntimeError("METAR bulunamadı")
-    return m.group(0).strip()
+    return best
 
 
 def get_taf():
@@ -376,8 +399,13 @@ def send_alert(cfg, prefix, vis, metar, taf=None):
 def handle_metar(cfg, state, metar, vis, taf=None):
     levels = cfg["levels"]
     obs = metar.split()[1]
-    new_metar = obs != state["last_obs"]
     now_dt = datetime.datetime.now(UTC)
+    if state["last_obs"]:
+        last_dt, obs_dt = _obs_key(state["last_obs"], now_dt), _obs_key(obs, now_dt)
+        if last_dt and obs_dt and obs_dt < last_dt:
+            print("Eski/bayat METAR yoksayıldı:", obs, "(son işlenen:", state["last_obs"], ")")
+            return
+    new_metar = obs != state["last_obs"]
 
     if TEST_FOLLOW_ALL_CHANGES:
         tr_clock = obs_tr_time(obs, now_dt)
