@@ -2,7 +2,7 @@ name: LTCC gorus kontrol
 
 on:
   schedule:
-    - cron: "*/10 * * * *"   # her 10 dakikada bir
+    - cron: "*/5 * * * *"   # her 10 dakikada bir
   workflow_dispatch:
     inputs:
       test:
