@@ -6,6 +6,8 @@ import json
 import os
 import re
 import time
+import unicodedata
+import urllib.parse
 import urllib.request
 
 # ===================== AYARLAR (nadiren değişir) =====================
@@ -16,6 +18,9 @@ LEVELS = (3000, 2000, 1000)        # Eşikler (metre). Eşiğin kendisi de DAHİ
 REPEAT_MIN_SECONDS = 270           # Onaylanmayan alarm bildirimi ~5 dk'da bir tekrar edilir
 HEARTBEAT_HOURS_UTC = (5, 14)      # Yönetici konusuna günde 2 kez "çalışıyor" (TSİ 08:00 ve 17:00)
 FAIL_ALERT_COUNT = 10              # Veri art arda bu kadar kez alınamazsa yöneticiye yüksek öncelikli uyarı
+HOURLY_ALIVE_TO = "alarm"          # Saatlik "alarm sistemi aktif" mesajı: "alarm" = ortak konu (herkes görür), "admin" = sadece yönetici, "off" = kapalı
+MGM_CHECK_SECONDS = 240            # MGM ihbar sayfası en sık bu aralıkla kontrol edilir (siteyi yormamak için)
+MGM_FAIL_ALERT = 15                # MGM sayfası art arda bu kadar kez okunamazsa yöneticiye 1 kez haber ver
 # =====================================================================
 
 def _legacy_topic():
@@ -34,7 +39,7 @@ ACK_TOPIC = ALARM_TOPIC + "-ack"   # "Tamam👍" butonu buraya yazar (abone olma
 TOP = LEVELS[0]
 STATE_FILE = "state.json"
 STATE_KEY = "alarm"
-UA = {"User-Agent": "metar-gorus-alarm/4.3"}
+UA = {"User-Agent": "metar-gorus-alarm/4.4"}
 UTC = datetime.timezone.utc
 TR_OFFSET = datetime.timedelta(hours=3)
 
@@ -45,10 +50,15 @@ def is_system_enabled():
 
 
 # ----------------------------------------------------------------- ağ yardımcıları
-def http_get(url):
+def http_get(url, timeout=20):
     req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=20) as r:
-        return r.read().decode("utf-8", errors="replace")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+        charset = r.headers.get_content_charset() or "utf-8"
+    try:
+        return raw.decode(charset)
+    except (UnicodeDecodeError, LookupError):
+        return raw.decode("cp1254", errors="replace")      # Türkçe eski sayfalar için
 
 
 def ACK_BTN():
@@ -56,13 +66,15 @@ def ACK_BTN():
             "method": "POST", "body": "tamam", "clear": True}
 
 
-def notify(topic, title, message, priority=3, tags=None, actions=None):
+def notify(topic, title, message, priority=3, tags=None, actions=None, click=None):
     if not topic:
         return
     payload = {"topic": topic, "title": title, "message": message[:3900],
                "priority": priority, "tags": tags or []}
     if actions:
         payload["actions"] = actions
+    if click:
+        payload["click"] = click
     req = urllib.request.Request(
         "https://ntfy.sh/", data=json.dumps(payload).encode("utf-8"),
         headers={**UA, "Content-Type": "application/json"}, method="POST")
@@ -82,6 +94,34 @@ def check_ack(since_epoch):
                 return True
         except ValueError:
             pass
+    return False
+
+
+def already_sent(topic, needle, title_has=None, title_not=None, window=3600):
+    """Son 1 saatte bu konuya, içinde `needle` geçen aynı bildirim zaten gönderilmiş mi?
+    (İki çalışma üst üste binse ya da durum dosyası eski kalsa bile çift bildirimi engeller.)"""
+    if not topic or not needle:
+        return False
+    try:
+        txt = http_get(f"https://ntfy.sh/{topic}/json?poll=1&since={int(time.time()) - window}", timeout=10)
+    except Exception as e:
+        print("Çift bildirim kontrolü yapılamadı:", e)
+        return False
+    for line in txt.splitlines():
+        try:
+            j = json.loads(line)
+        except ValueError:
+            continue
+        if j.get("event") != "message":
+            continue
+        title, body = j.get("title", "") or "", j.get("message", "") or ""
+        if needle not in body:
+            continue
+        if title_has and title_has not in title:
+            continue
+        if title_not and title_not in title:
+            continue
+        return True
     return False
 
 
@@ -186,35 +226,70 @@ def _clean_html_cell(cell_html):
     return re.sub(r"\s+", " ", txt).strip()
 
 
-def get_mgm_diyarbakir_warnings():
-    """MGM Meydan Uyarı sayfasında Meydan sütunu tam DİYARBAKIR olan satırları döndürür."""
-    page = http_get(MGM_WARNING_URL)
-    rows = re.findall(r"<tr[^>]*>(.*?)</tr>", page, flags=re.S | re.I)
-    results = []
-    for row in rows:
+def _norm(text):
+    """Türkçe harfleri sadeleştirip küçültür (İ/ı/I farkını yok sayar)."""
+    t = (text or "").replace("İ", "i").replace("I", "i").replace("ı", "i").lower()
+    return "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c)).strip()
+
+
+def _is_checked(cell_html):
+    return bool(re.search(r"<input\b[^>]*\bchecked\b", cell_html, re.I))
+
+
+def get_mgm_warnings():
+    """MGM Meydan Uyarı listesi. Dönen: (Diyarbakır ihbarları, okunan toplam ihbar satırı sayısı).
+    Sütunlar SAĞDAN sayılır: Meydan | Uyarı Zamanı | Geçerlilik | Uyarı No | Hadise | İptal | Güncelleme."""
+    page = http_get(MGM_WARNING_URL, timeout=10)
+    out, total = [], 0
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, flags=re.S | re.I):
         cells = re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, flags=re.S | re.I)
+        if len(cells) < 7:
+            continue
         vals = [_clean_html_cell(c) for c in cells]
-        if len(vals) < 5:
+        zaman, peryot = vals[-6], vals[-5]
+        if not (re.fullmatch(r"\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}", zaman)
+                and re.fullmatch(r"\d{6}\s*-\s*\d{6}", peryot)):
+            continue                                    # başlık ya da ihbar olmayan satır
+        total += 1
+        if _norm(vals[-7]) != _norm(TARGET_AIRPORT):
             continue
-        meydan = vals[0].upper()
-        if meydan != TARGET_AIRPORT:
-            continue
-        zaman = vals[1] if len(vals) > 1 else ""
-        peryot = vals[2] if len(vals) > 2 else ""
-        uyari_no = vals[3] if len(vals) > 3 else ""
-        hadise = vals[4] if len(vals) > 4 else ""
-        durum_ek = " | ".join(v for v in vals[5:7] if v and v.lower() != "detay")
-        key = f"{meydan}|{uyari_no}|{peryot}|{zaman}|{hadise}|{durum_ek}"
-        results.append({
-            "key": key,
-            "meydan": vals[0],
-            "zaman": zaman,
-            "peryot": peryot,
-            "uyari_no": uyari_no,
-            "hadise": hadise,
-            "durum_ek": durum_ek,
+        link = re.search(r"""href=["']([^"']*FrmUyariTek\.aspx\?id=(\d+)[^"']*)["']""", row, re.I)
+        url = urllib.parse.urljoin(MGM_WARNING_URL, html_lib.unescape(link.group(1))) if link else None
+        iptal, guncelleme = _is_checked(cells[-2]), _is_checked(cells[-1])
+        uid = link.group(2) if link else f"{vals[-7]}|{vals[-4]}|{zaman}"
+        out.append({
+            "key": f"{uid}|{'I' if iptal else '-'}|{'G' if guncelleme else '-'}",
+            "url": url, "zaman": zaman, "peryot": re.sub(r"\s+", "", peryot), "uyari_no": vals[-4],
+            "hadise": vals[-3], "iptal": iptal, "guncelleme": guncelleme,
         })
-    return results
+    return out, total
+
+
+def get_mgm_detail(url):
+    """Detay sayfasındaki 'Açıklama' metnini döndürür (bulunamazsa None)."""
+    try:
+        txt = _clean_html_cell(http_get(url, timeout=10))
+    except Exception as e:
+        print("MGM detay hatası:", e)
+        return None
+    m = re.search(r"Açıklama\s*(.*?)\s*Hazırlayan", txt, re.S)
+    return m.group(1).strip() if m and m.group(1).strip() else None
+
+
+def _mgm_times_tr(w, now):
+    """Yayın ve geçerlilik zamanlarını TSİ'ye çevirir. Dönen: (yayın metni, geçerlilik metni, bitiş UTC)."""
+    yayin = w["zaman"]
+    m = re.fullmatch(r"(\d{2})/(\d{2})/(\d{4})\s+(\d{2}):(\d{2})", w["zaman"])
+    if m:
+        dt = datetime.datetime(int(m[3]), int(m[2]), int(m[1]), int(m[4]), int(m[5]), tzinfo=UTC)
+        yayin = tr_str(dt)
+    gecerlilik, end = w["peryot"], None
+    m = re.fullmatch(r"(\d{2})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})", w["peryot"])
+    if m:
+        st_ = abs_time((int(m[1]), int(m[2]), int(m[3])), now)
+        end = abs_time((int(m[4]), int(m[5]), int(m[6])), now)
+        gecerlilik = f"{tr_str(st_)} – {tr_str(end)}"
+    return yayin, gecerlilik, end
 
 
 # ----------------------------------------------------------------- ayrıştırma
@@ -433,7 +508,7 @@ def send_recovery(vis, prev, metar, taf, topic=None, title_prefix=""):
 def default_state():
     return {"level": 0, "acked": False, "alert_start": 0, "last_sent": 0, "alert_prev": None,
             "last_obs": "", "last_vis": None, "taf_keys": [], "hb_done": [], "fail": 0,
-            "feed_obs": "", "feed_taf": "", "mgm_seen": [], "hourly_ok": ""}
+            "feed_obs": "", "feed_taf": "", "mgm_seen": [], "hourly_ok": "", "mgm_last": 0, "mgm_fail": 0}
 
 
 def load_all():
@@ -465,7 +540,8 @@ def handle_metar(st, metar, vis, taf):
 
     if lvl == 0:
         if old > 0 and new_report:
-            send_recovery(vis, prev, metar, taf)
+            if not already_sent(ALARM_TOPIC, metar, title_has="DÜZELDİ"):
+                send_recovery(vis, prev, metar, taf)
         st.update(level=0, acked=False)
         hour_slot = (now + TR_OFFSET).strftime("%Y-%m-%d-%H")
         latest_st = {**default_state(), **load_all().get(STATE_KEY, {})}
@@ -475,16 +551,20 @@ def handle_metar(st, metar, vis, taf):
             all_data = load_all()
             all_data[STATE_KEY] = st
             save_all(all_data)
-            notify(
-                ALARM_TOPIC,
-                f"🛡️ {STATION} Alarm Sistemi Aktif",
-                f"Alarm sistemi aktif. Şu anki görüş: {vis} m; {TOP} m ve altına düşerse bilgi verilecek.",
-                2,
-                [],
-            )
+            alive_topic = {"alarm": ALARM_TOPIC, "admin": ADMIN_TOPIC}.get(HOURLY_ALIVE_TO, "")
+            alive_mark = f"Kontrol saati: {hour_slot}"
+            if not already_sent(alive_topic, alive_mark):
+                notify(
+                    alive_topic,
+                    f"🛡️ {STATION} Alarm Sistemi Aktif",
+                    f"Alarm sistemi aktif. Şu anki görüş: {vis} m; {TOP} m ve altına düşerse bilgi verilecek.\n{alive_mark}",
+                    2,
+                    [],
+                )
     else:
         if new_report:
-            send_alert(vis, prev, metar, taf)
+            if not already_sent(ALARM_TOPIC, metar, title_not="GÖRMEMİŞ"):
+                send_alert(vis, prev, metar, taf)
             st.update(acked=False, alert_start=now_ts, last_sent=now_ts, alert_prev=prev)
         elif not st["acked"]:
             if check_ack(st["alert_start"]):
@@ -503,9 +583,11 @@ def handle_taf(st, taf, cur_vis):
     if not new:
         return
     low = min(a["vis"] for a in new)
+    taf_mark = f"TAF yayını: {(taf.split() + ['', ''])[1]}"
     lines = [f"Şu anda anlık görüş: {cur_vis} m" if cur_vis is not None else "", "",
-             "TAF beklentisi (TSİ):"] + [a["line"] for a in items]
-    notify(ALARM_TOPIC, f"🔮 {STATION} TAF: görüş {low} m bekleniyor", "\n".join(lines).strip(), 4, [])
+             "TAF beklentisi (TSİ):"] + [a["line"] for a in items] + ["", taf_mark]
+    if not already_sent(ALARM_TOPIC, taf_mark, title_has="TAF:"):
+        notify(ALARM_TOPIC, f"🔮 {STATION} TAF: görüş {low} m bekleniyor", "\n".join(lines).strip(), 4, [])
     st["taf_keys"] = (st["taf_keys"] + [a["key"] for a in new])[-60:]
 
 
@@ -516,26 +598,15 @@ def handle_active_feed(st, metar, vis, taf):
     now = utcnow()
     obs = metar.split()[1]
     taf_norm = (taf or "").strip()
-
-    latest_st = {**default_state(), **load_all().get(STATE_KEY, {})}
-    prev_obs = st.get("feed_obs") or latest_st.get("feed_obs", "")
-    prev_taf = st.get("feed_taf") or latest_st.get("feed_taf", "")
-
-    new_obs = obs != prev_obs
-    new_taf = bool(taf_norm) and taf_norm != prev_taf
+    new_obs = obs != st.get("feed_obs", "")
+    if new_obs and st.get("feed_obs"):                  # kaynak eski bir raporu döndürdüyse yoksay
+        a_, b_ = _obs_key(st["feed_obs"], now), _obs_key(obs, now)
+        if a_ and b_ and b_ < a_:
+            new_obs = False
+    taf_id = " ".join(taf_norm.split()[:3])             # "LTCC 071040Z 0712/0812": yazım farkları tekrar bildirim üretmesin
+    new_taf = bool(taf_id) and taf_id != st.get("feed_taf", "")
     if not new_obs and not new_taf:
-        st["feed_obs"] = prev_obs
-        st["feed_taf"] = prev_taf
         return
-
-    if new_obs:
-        st["feed_obs"] = obs
-    if new_taf:
-        st["feed_taf"] = taf_norm
-
-    all_data = load_all()
-    all_data[STATE_KEY] = st
-    save_all(all_data)
 
     obs_dt = _obs_key(metar, now)
     obs_str = (obs_dt + TR_OFFSET).strftime("%H.%M") if obs_dt else obs
@@ -548,42 +619,66 @@ def handle_active_feed(st, metar, vis, taf):
         metar,
     ]
     title = f"📡 {STATION} METAR/TAF: {vis} m"
-    notify(FEED_TOPIC, title, "\n".join(lines).strip(), 3, [])
+    feed_mark = f"Kaynak: {obs} • TAF {(taf_norm.split() + ['', ''])[1] or '-'}"
+    lines += ["", feed_mark]
+    if not already_sent(FEED_TOPIC, feed_mark):
+        notify(FEED_TOPIC, title, "\n".join(lines).strip(), 3, [])
 
+    if new_obs:
+        st["feed_obs"] = obs
+    if new_taf:
+        st["feed_taf"] = taf_id
 
 
 def handle_mgm_ihbar(st):
-    """Diyarbakır meydanına yeni ihbar/güncelleme düştüğünde FEED_TOPIC'e bildirir."""
+    """Diyarbakır meydanına yeni ihbar / güncelleme / iptal gelince FEED_TOPIC'e tek seferlik bildirir."""
     if not FEED_TOPIC:
         return
+    if time.time() - st.get("mgm_last", 0) < MGM_CHECK_SECONDS:
+        return
+    st["mgm_last"] = int(time.time())
     try:
-        warnings = get_mgm_diyarbakir_warnings()
+        warnings, total = get_mgm_warnings()
+        if total == 0:
+            raise RuntimeError("ihbar tablosu okunamadı (erişim engelli ya da sayfa yapısı değişmiş olabilir)")
+        st["mgm_fail"] = 0
+        print(f"MGM ihbar sayfası okundu: toplam {total} satır, Diyarbakır: {len(warnings)}")
     except Exception as e:
-        print("MGM meydan uyarı kontrol hatası:", e)
+        st["mgm_fail"] = st.get("mgm_fail", 0) + 1
+        print("MGM meydan uyarı kontrol hatası:", e, "| art arda:", st["mgm_fail"])
+        if ADMIN_TOPIC and st["mgm_fail"] == MGM_FAIL_ALERT:
+            notify(ADMIN_TOPIC, "⚠️ MGM ihbar sayfası okunamıyor",
+                   f"Art arda {MGM_FAIL_ALERT} kez okunamadı: {e}", 3, [])
         return
 
     seen = st.get("mgm_seen", [])
-    new_items = [w for w in warnings if w["key"] not in seen]
-    if not new_items:
-        return
+    now = utcnow()
+    fresh = []
+    for w in warnings:
+        if w["key"] in seen:
+            continue
+        _, _, end = _mgm_times_tr(w, now)
+        if end is not None and end < now - datetime.timedelta(hours=1):
+            continue                                    # süresi çoktan bitmiş eski kayıt
+        fresh.append(w)
 
-    for w in new_items:
-        konu = w["hadise"] or "Belirtilmemiş"
-        lines = [
-            f"Diyarbakır meydanına meteorolojik ihbar geldi, kontrol edin.",
-            f"Konu: {konu}",
-        ]
-        if w["peryot"]:
-            lines.append(f"Geçerlilik Peryodu: {w['peryot']}")
-        if w["zaman"]:
-            lines.append(f"Uyarı Zamanı: {w['zaman']}")
-        if w["uyari_no"]:
-            lines.append(f"Uyarı No: {w['uyari_no']}")
-        if w["durum_ek"]:
-            lines.append(f"Durum: {w['durum_ek']}")
-        notify(FEED_TOPIC, f"🚨 DİYARBAKIR İHBAR: {konu}", "\n".join(lines), 4, [])
-
-    st["mgm_seen"] = (seen + [w["key"] for w in new_items])[-80:]
+    for w in fresh:
+        yayin, gecerlilik, _ = _mgm_times_tr(w, now)
+        tag = "İPTAL" if w["iptal"] else "GÜNCELLEME" if w["guncelleme"] else "YENİ"
+        detail = get_mgm_detail(w["url"]) if w["url"] else None
+        hadise = w["hadise"] or "Belirtilmemiş"
+        lines = [f"Diyarbakır meydanına meteorolojik ihbar ({tag}).",
+                 f"Hadise: {hadise}",
+                 f"Geçerlilik (TSİ): {gecerlilik}",
+                 f"Yayın (TSİ): {yayin}",
+                 f"Uyarı No: {w['uyari_no']}"]
+        lines.append(f"Açıklama: {detail}" if detail else "Açıklama okunamadı; ayrıntı için bildirime dokunun.")
+        mgm_mark = f"Kayıt: {w['key']}"
+        lines += ["", mgm_mark]
+        if not already_sent(FEED_TOPIC, mgm_mark, window=6 * 3600):
+            notify(FEED_TOPIC, f"🚨 DİYARBAKIR MGM İHBAR ({tag}): {hadise}", "\n".join(lines), 4, [], click=w["url"])
+    if fresh:
+        st["mgm_seen"] = (seen + [w["key"] for w in fresh])[-80:]
 
 
 def heartbeat(st, metar, vis):
