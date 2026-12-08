@@ -516,10 +516,26 @@ def handle_active_feed(st, metar, vis, taf):
     now = utcnow()
     obs = metar.split()[1]
     taf_norm = (taf or "").strip()
-    new_obs = obs != st.get("feed_obs", "")
-    new_taf = bool(taf_norm) and taf_norm != st.get("feed_taf", "")
+
+    latest_st = {**default_state(), **load_all().get(STATE_KEY, {})}
+    prev_obs = st.get("feed_obs") or latest_st.get("feed_obs", "")
+    prev_taf = st.get("feed_taf") or latest_st.get("feed_taf", "")
+
+    new_obs = obs != prev_obs
+    new_taf = bool(taf_norm) and taf_norm != prev_taf
     if not new_obs and not new_taf:
+        st["feed_obs"] = prev_obs
+        st["feed_taf"] = prev_taf
         return
+
+    if new_obs:
+        st["feed_obs"] = obs
+    if new_taf:
+        st["feed_taf"] = taf_norm
+
+    all_data = load_all()
+    all_data[STATE_KEY] = st
+    save_all(all_data)
 
     obs_dt = _obs_key(metar, now)
     obs_str = (obs_dt + TR_OFFSET).strftime("%H.%M") if obs_dt else obs
@@ -534,10 +550,6 @@ def handle_active_feed(st, metar, vis, taf):
     title = f"📡 {STATION} METAR/TAF: {vis} m"
     notify(FEED_TOPIC, title, "\n".join(lines).strip(), 3, [])
 
-    if new_obs:
-        st["feed_obs"] = obs
-    if new_taf:
-        st["feed_taf"] = taf_norm
 
 
 def handle_mgm_ihbar(st):
