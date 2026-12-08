@@ -2,11 +2,11 @@ name: LTCC gorus kontrol
 
 on:
   schedule:
-    - cron: "*/5 * * * *"   # yedek zamanlayici (asil tetik cron-job.org)
+    - cron: "* * * * *"
   workflow_dispatch:
     inputs:
       test:
-        description: "Test: 1 = kisa test, 2 = ornek bildirim bicimleri, 0 = normal calisma"
+        description: "Test: 1 = kisa test, 2 = ornek bildirim bicimleri, 0 = normal"
         required: false
         default: "0"
 
@@ -33,11 +33,14 @@ jobs:
           NTFY_PEOPLE: ${{ secrets.NTFY_PEOPLE }}
           NTFY_FEED_TOPIC: ${{ secrets.NTFY_FEED_TOPIC }}
           SYSTEM_ENABLED: ${{ vars.SYSTEM_ENABLED }}
-
         run: python check_metar.py
       - name: Durumu kaydet
         run: |
           git config user.name "metar-bot"
           git config user.email "metar-bot@users.noreply.github.com"
           git add state.json || true
-          git diff --staged --quiet || (git commit -m "durum guncelle" && git push)
+          if ! git diff --staged --quiet; then
+            git commit -m "durum guncelle"
+            git pull --rebase origin main
+            git push
+          fi
