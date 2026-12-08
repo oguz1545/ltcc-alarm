@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""LTCC (Diyarbakır) METAR/TAF görüş alarmı. Çok kullanıcılı. Sadece Python standart kütüphanesi."""
+"""LTCC (Diyarbakır) kötü hava (görüş) alarmı: SİSTEM 1.
+Tek ortak konu (herkes aynı konuya abone olur). Sadece Python standart kütüphanesi."""
 import datetime
 import json
 import os
@@ -7,43 +8,35 @@ import re
 import time
 import urllib.request
 
-# ===================== AYARLAR (sadece burayı değiştir) =====================
+# ===================== AYARLAR (nadiren değişir) =====================
 STATION = "LTCC"
+LEVELS = (3000, 2000, 1000)        # Eşikler (metre). Eşiğin kendisi de DAHİLDİR (3000 m = alarm).
+REPEAT_MIN_SECONDS = 270           # Onaylanmayan bildirim ~5 dk'da bir tekrar edilir
+HEARTBEAT_HOURS_UTC = (5, 14)      # Yönetici konusuna günde 2 kez "çalışıyor" (TSİ 08:00 ve 17:00)
+FAIL_ALERT_COUNT = 10              # Veri art arda bu kadar kez alınamazsa yöneticiye haber ver
+# =====================================================================
 
-# TEST MODU: True iken ilk çalışmada 9999 m dahil bilgi verir; sonraki
-# kontrollerde yeni METAR/SPECI geldiğinde veya görüş değiştiğinde bildirir.
-# Eski eşik sistemine dönmek için False yap veya yedek dosyanı yapıştır.
-TEST_FOLLOW_ALL_CHANGES = True
+# Konu adları kodda durmaz, GitHub Secrets'tan gelir:
+#   NTFY_ALARM_TOPIC : herkesin abone olduğu ortak alarm konusu
+#   NTFY_ADMIN_TOPIC : sadece senin abone olduğun yönetici konusu (isteğe bağlı)
+def _legacy_topic():
+    try:
+        return json.loads(os.environ.get("NTFY_PEOPLE", "") or "[]")[0]["topic"]
+    except Exception:
+        return ""
 
-# Her kişinin kendi ntfy konusu (topic) olur. Herkes kendi alarmını ve kendi
-# AÇ/KAPAT butonunu kullanır, kimse kimseyi etkilemez.
-# Konu adları TAHMİN EDİLEMEYECEK uzunlukta ve herkes için FARKLI olmalı.
-# "levels": alarm eşikleri (metre). Eşiğin kendisi de dahildir.
-DEFAULT_LEVELS = (3000, 2000, 1000)
-PEOPLE = [
-    {"name": "Ben",       "topic": "ltcc-ben-BURAYA-UZUN-RASTGELE-BIR-SEY-YAZ"},
-    # {"name": "Arkadaş 1", "topic": "ltcc-ark1-BURAYA-UZUN-RASTGELE-BIR-SEY-YAZ"},
-    # {"name": "Arkadaş 2", "topic": "ltcc-ark2-BURAYA-UZUN-RASTGELE-BIR-SEY-YAZ", "levels": (4000, 2000, 1000)},
-]
-# ============================================================================
 
-# Konu adları GitHub'ın gizli kasasından (Secret: NTFY_PEOPLE) okunur, böylece kodda görünmez.
-_env = os.environ.get("NTFY_PEOPLE", "").strip()
-if _env:
-    PEOPLE = json.loads(_env)
+ALARM_TOPIC = (os.environ.get("NTFY_ALARM_TOPIC", "").strip() or _legacy_topic()
+               or "ltcc-3k-BURAYA-UZUN-RASTGELE-BIR-SEY-YAZ")
+ADMIN_TOPIC = os.environ.get("NTFY_ADMIN_TOPIC", "").strip()
+ACK_TOPIC = ALARM_TOPIC + "-ack"   # "Tamam👍" butonu buraya yazar (abone olmana gerek yok)
 
+TOP = LEVELS[0]
 STATE_FILE = "state.json"
-HEARTBEAT_HOUR_UTC = 5             # Türkiye saati ile 08:00 civarı
-UA = {"User-Agent": "metar-gorus-alarm/3.0"}
+STATE_KEY = "alarm"
+UA = {"User-Agent": "metar-gorus-alarm/4.0"}
 UTC = datetime.timezone.utc
 TR_OFFSET = datetime.timedelta(hours=3)
-
-
-def make_cfg(person):
-    t = person["topic"]
-    levels = tuple(person.get("levels", DEFAULT_LEVELS))
-    return {"name": person["name"], "topic": t, "ack_topic": t + "-ack",
-            "ctl_topic": t + "-ctl", "levels": levels, "top": levels[0]}
 
 
 # ----------------------------------------------------------------- ağ yardımcıları
@@ -53,25 +46,13 @@ def http_get(url):
         return r.read().decode("utf-8", errors="replace")
 
 
-def act(label, topic, body):
-    return {"action": "http", "label": label, "url": f"https://ntfy.sh/{topic}",
-            "method": "POST", "body": body, "clear": True}
+def ACK_BTN():
+    return {"action": "http", "label": "Tamam👍", "url": f"https://ntfy.sh/{ACK_TOPIC}",
+            "method": "POST", "body": "tamam", "clear": True}
 
 
-def ACK(cfg):
-    return act("Tamam, gördüm", cfg["ack_topic"], "tamam")
-
-
-def BTN_ON(cfg):
-    return act("Takibi AÇ", cfg["ctl_topic"], "ac")
-
-
-def BTN_OFF(cfg):
-    return act("Takibi KAPAT", cfg["ctl_topic"], "kapat")
-
-
-def notify(cfg, title, message, priority=3, tags=None, actions=None):
-    payload = {"topic": cfg["topic"], "title": title, "message": message,
+def notify(topic, title, message, priority=3, tags=None, actions=None):
+    payload = {"topic": topic, "title": title, "message": message[:3900],
                "priority": priority, "tags": tags or []}
     if actions:
         payload["actions"] = actions
@@ -81,43 +62,62 @@ def notify(cfg, title, message, priority=3, tags=None, actions=None):
     urllib.request.urlopen(req, timeout=20).read()
 
 
-def poll_topic(topic, since):
-    """Bir ntfy konusundaki mesajları [(zaman, metin), ...] olarak döndürür."""
-    out = []
+def check_ack(since_epoch):
+    """Biri 'Tamam👍'a bastı mı? (basılınca ack konusuna mesaj düşer)"""
     try:
-        txt = http_get(f"https://ntfy.sh/{topic}/json?poll=1&since={since}")
+        txt = http_get(f"https://ntfy.sh/{ACK_TOPIC}/json?poll=1&since={since_epoch}")
     except Exception as e:
-        print("ntfy okuma hatası:", e)
-        return out
+        print("Onay kontrol hatası:", e)
+        return False
     for line in txt.splitlines():
-        line = line.strip()
-        if not line:
-            continue
         try:
-            j = json.loads(line)
+            if json.loads(line).get("event") == "message":
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+# ----------------------------------------------------------------- zaman yardımcıları
+def utcnow():
+    return datetime.datetime.now(UTC)
+
+
+def abs_time(t, now):
+    """(gün, saat, dakika) -> now'a en yakın gerçek UTC zamanı."""
+    dd, hh, mm = t
+    best = None
+    for off in (0, 1, -1):
+        y, mo = now.year, now.month + off
+        if mo == 13:
+            y, mo = y + 1, 1
+        if mo == 0:
+            y, mo = y - 1, 12
+        try:
+            c = datetime.datetime(y, mo, dd, tzinfo=UTC) + datetime.timedelta(hours=hh, minutes=mm)
         except ValueError:
             continue
-        if j.get("event") == "message":
-            out.append((int(j.get("time", 0)), (j.get("message") or "").strip().lower()))
-    return sorted(out)
+        if best is None or abs(c - now) < abs(best - now):
+            best = c
+    return best
 
 
-def check_ack(cfg, since_epoch):
-    return len(poll_topic(cfg["ack_topic"], since_epoch)) > 0
-
-
-# ----------------------------------------------------------------- METAR / TAF çekme
 def _obs_key(report, now):
-    """Rapordaki DDHHMMZ gözlem zamanını gerçek UTC zamanına çevirir."""
+    """Rapordaki ilk DDHHMMZ zamanını gerçek UTC zamanına çevirir."""
     m = re.search(r"\b(\d{2})(\d{2})(\d{2})Z\b", report)
     if not m:
         return None
     return abs_time((int(m[1]), int(m[2]), int(m[3])), now)
 
 
+def tr_str(dt):
+    return (dt + TR_OFFSET).strftime("%d.%m %H:%M")
+
+
+# ----------------------------------------------------------------- METAR / TAF çekme
 def get_metar():
-    """İki kaynaktan da okur, TAF satırlarını eler ve EN YENİ gözlemi döndürür."""
-    now = datetime.datetime.now(UTC)
+    """İki kaynaktan okur, TAF satırlarını eler, EN YENİ gözlemi (METAR/SPECI) döndürür."""
+    now = utcnow()
     reports = []
     try:
         txt = http_get(f"https://aviationweather.gov/api/data/metar?ids={STATION}&format=raw&hours=3")
@@ -134,7 +134,7 @@ def get_metar():
         r = r.strip()
         parts = r.split()
         if len(parts) > 2 and re.fullmatch(r"\d{4}/\d{4}", parts[2]):
-            continue                                   # bu bir TAF, METAR değil
+            continue                                    # bu bir TAF
         t = _obs_key(r, now)
         if t is None or t > now + datetime.timedelta(hours=1):
             continue
@@ -146,30 +146,39 @@ def get_metar():
 
 
 def get_taf():
+    """İki kaynaktan okur, en yeni yayınlanan TAF'ı döndürür. Hiçbiri yoksa None."""
+    now = utcnow()
+    cands = []
     try:
         txt = " ".join(http_get(
             f"https://aviationweather.gov/api/data/taf?ids={STATION}&format=raw").split())
-        m = re.search(rf"{STATION} \d{{6}}Z \d{{4}}/\d{{4}}.*", txt)
-        if m:
-            return m.group(0).strip()
+        idx = [m.start() for m in re.finditer(rf"{STATION} \d{{6}}Z \d{{4}}/\d{{4}}", txt)]
+        for i, s in enumerate(idx):
+            seg = txt[s:(idx[i + 1] if i + 1 < len(idx) else len(txt))]
+            cands.append(re.sub(r"\s*\bTAF(?: AMD| COR)?\s*$", "", seg).strip())
     except Exception as e:
         print("Resmi TAF kaynağı hatası:", e)
     try:
         html = http_get(f"https://tr.allmetsat.com/metar-taf/turkiye.php?icao={STATION}")
-        m = re.search(rf"{STATION} \d{{6}}Z \d{{4}}/\d{{4}}[^\n<]*", html)
-        if m:
-            return m.group(0).strip()
+        cands += [c.strip() for c in re.findall(rf"{STATION} \d{{6}}Z \d{{4}}/\d{{4}}[^\n<]*", html)]
     except Exception as e:
         print("Yedek TAF kaynağı hatası:", e)
-    return None
+    best, best_t = None, None
+    for c in cands:
+        t = _obs_key(c, now)
+        if t is None:
+            continue
+        if best_t is None or t > best_t:
+            best, best_t = c, t
+    return best
 
 
 # ----------------------------------------------------------------- ayrıştırma
 def vis_from_tokens(tokens):
-    """Metre cinsinden en düşük görüş. CAVOK / 9999 -> 10000. Bulunamazsa None."""
+    """Metre cinsinden en düşük görüş. CAVOK -> 10000. Bulunamazsa None."""
     vis = None
     for tok in tokens:
-        if tok in ("RMK", "NOSIG"):
+        if tok in ("RMK", "NOSIG", "TEMPO", "BECMG"):   # METAR'daki trend/not kısmını sayma
             break
         if tok == "CAVOK":
             return 10000
@@ -181,30 +190,6 @@ def vis_from_tokens(tokens):
 
 def parse_visibility(metar):
     return vis_from_tokens(metar.split()[2:])
-
-
-def obs_tr_time(obs_tok, now):
-    """DDHHMMZ gözlem saatini TSİ (HH.MM) formatına çevirir."""
-    m = re.fullmatch(r"(\d{2})(\d{2})(\d{2})Z", obs_tok)
-    if not m:
-        return obs_tok
-    dd, hh, mm = int(m[1]), int(m[2]), int(m[3])
-    best = None
-    for off in (0, 1, -1):
-        y, mo = now.year, now.month + off
-        if mo == 13:
-            y, mo = y + 1, 1
-        if mo == 0:
-            y, mo = y - 1, 12
-        try:
-            c = datetime.datetime(y, mo, dd, tzinfo=UTC) + datetime.timedelta(hours=hh, minutes=mm)
-        except ValueError:
-            continue
-        if best is None or abs(c - now) < abs(best - now):
-            best = c
-    if best is None:
-        return obs_tok
-    return (best + TR_OFFSET).strftime("%H.%M")
 
 
 def parse_taf(taf):
@@ -250,81 +235,164 @@ def parse_taf(taf):
     return groups
 
 
-def abs_time(t, now):
-    """(gün, saat, dakika) -> now'a en yakın gerçek UTC zamanı."""
-    dd, hh, mm = t
-    best = None
-    for off in (0, 1, -1):
-        y, mo = now.year, now.month + off
-        if mo == 13:
-            y, mo = y + 1, 1
-        if mo == 0:
-            y, mo = y - 1, 12
-        try:
-            c = datetime.datetime(y, mo, dd, tzinfo=UTC) + datetime.timedelta(hours=hh, minutes=mm)
-        except ValueError:
-            continue
-        if best is None or abs(c - now) < abs(best - now):
-            best = c
-    return best
+# --- TAF'taki hava olaylarını Türkçeye çevir (bulut/basınç/rüzgâr/sıcaklık gösterilmez)
+WX_RE = re.compile(r"(VC|\+|-)?((?:MI|BC|PR|DR|BL|SH|TS|FZ)*)"
+                   r"((?:DZ|RA|SN|SG|IC|PL|GR|GS|UP|BR|FG|FU|VA|DU|SA|HZ|PY|PO|SQ|FC|SS|DS)*)")
+WX_DESC = {"MI": "sığ", "BC": "parçalı", "PR": "kısmi", "DR": "sürüklenen",
+           "BL": "savrulan", "SH": "sağanak", "FZ": "donan"}
+WX_PHEN = {"DZ": "çisenti", "RA": "yağmur", "SN": "kar", "SG": "kar taneleri",
+           "IC": "buz kristalleri", "PL": "buz paletleri", "GR": "dolu", "GS": "küçük dolu",
+           "UP": "yağış", "BR": "pus", "FG": "sis", "FU": "duman", "VA": "volkanik kül",
+           "HZ": "kuru pus", "DU": "toz", "SA": "kum", "FC": "hortum",
+           "SS": "kum fırtınası", "DS": "toz fırtınası"}
 
 
-def tr_str(dt):
-    return (dt + TR_OFFSET).strftime("%d.%m %H:%M")
+def decode_wx(tok):
+    """'-SHRA' -> 'hafif sağanak yağmur'. Önemsiz/bilinmeyen token için None."""
+    m = WX_RE.fullmatch(tok)
+    if not m or not (m[2] or m[3]):
+        return None
+    desc = [m[2][i:i + 2] for i in range(0, len(m[2]), 2)]
+    phen = [m[3][i:i + 2] for i in range(0, len(m[3]), 2)]
+    names = [WX_PHEN[p] for p in phen if p in WX_PHEN]
+    mods = [WX_DESC[d] for d in desc if d in WX_DESC]
+    if not names and "SH" in desc:
+        names = ["yağış"]
+    ts = "TS" in desc
+    if not names and not ts:
+        return None
+    inten = {"-": "hafif ", "+": "şiddetli "}.get(m[1] or "", "")
+    phen_text = (" ".join(mods) + " " if mods else "") + " ve ".join(names) if names else ""
+    if ts:
+        text = "gök gürültülü fırtına" if not phen_text else \
+            f"gök gürültülü fırtına, {inten}{phen_text}"
+        if not phen_text:
+            text = inten + text
+    else:
+        text = inten + phen_text
+    if m[1] == "VC":
+        text = "civarda " + text
+    return text.strip()
 
 
-LABELS = {"BASE": "Ana tahmin", "BECMG": "Kademeli değişim", "TEMPO": "Geçici",
-          "FM": "Değişim", "PROB": "Olasılık"}
+LABELS = {"BASE": "ana tahmin", "BECMG": "kademeli değişim", "TEMPO": "geçici",
+          "FM": "değişim", "PROB": "olasılık"}
 
 
-def taf_low_groups(taf, now, top):
-    out = []
-    for g in parse_taf(taf):
-        vis = vis_from_tokens(g["toks"])
-        if vis is None or vis > top or g["start"] is None:
+def taf_items(taf, now, top=TOP):
+    """TAF'ta görüşü eşik altına düşüren ya da önemli hava olayı içeren (süresi geçmemiş) gruplar."""
+    groups = parse_taf(taf)
+    if not groups:
+        return []
+    taf_end = abs_time(groups[0]["end"], now) if groups[0]["type"] == "BASE" and groups[0]["end"] else None
+    changes = sorted(abs_time(g["start"], now) for g in groups
+                     if g["type"] in ("BECMG", "FM") and g["start"])
+    items = []
+    for g in groups:
+        if g["start"] is None:
             continue
         start = abs_time(g["start"], now)
-        end = abs_time(g["end"], now) if g["end"] else None
+        if g["type"] in ("TEMPO", "PROB"):
+            end = abs_time(g["end"], now) if g["end"] else None
+        else:                                           # BASE/BECMG/FM: bir sonraki değişime kadar sürer
+            nxt = [c for c in changes if c > start]
+            end = nxt[0] if nxt else taf_end
         if end is not None and end < now:
-            continue                     # süresi geçmiş
+            continue                                    # süresi geçmiş
+        vis = vis_from_tokens(g["toks"])
+        wx = []
+        for t in g["toks"]:
+            d = decode_wx(t)
+            if d and d not in wx:
+                wx.append(d)
+        low = vis is not None and vis <= top
+        if not low and not wx:
+            continue
         label = LABELS.get(g["type"], g["type"])
         if g["prob"]:
-            label = (f"%{g['prob'][4:]} olasılık" if g["type"] == "PROB"
-                     else f"%{g['prob'][4:]} olasılıkla {label.lower()}")
+            p = g["prob"][4:]
+            label = f"%{p} olasılık" if g["type"] == "PROB" else f"%{p} olasılıkla {label}"
         when = f"{tr_str(start)} – {tr_str(end)}" if end else f"{tr_str(start)} itibarıyla"
-        out.append({
-            "key": f"{g['type']}|{g['prob']}|{g['raw']}|{vis}",
-            "vis": vis,
-            "line": f"• {label}: görüş {vis} m — {when}",
-        })
-    return out
+        parts = ([f"görüş {vis} m"] if vis is not None else []) + wx
+        items.append({"key": f"{g['type']}|{g['prob']}|{g['raw']}|{vis}", "vis": vis, "low": low,
+                      "line": f"• {when} ({label}): " + ", ".join(parts)})
+    return items
+
+
+def taf_block(taf, now):
+    if not taf:
+        return ["TAF: alınamadı."]
+    items = taf_items(taf, now)
+    if not items:
+        return ["TAF (TSİ): eşik altı görüş ya da önemli hava olayı beklenmiyor."]
+    return ["TAF beklentisi (TSİ):"] + [i["line"] for i in items]
 
 
 # ----------------------------------------------------------------- mesaj biçimleme
-def format_vis_message(vis, metar=None, taf=None, top=None, note=None):
-    """Önce anlık görüş, sonra varsa TAF beklentisi, en altta ham METAR/TAF."""
-    lines = [f"Şu anda anlık görüş: {vis} m" if vis is not None else "Şu anda anlık görüş: bilinmiyor"]
-    if note:
-        lines.append(note)
-    if taf and top is not None:
-        lows = taf_low_groups(taf, datetime.datetime.now(UTC), top)
-        if lows:
-            lines.append("")
-            lines.append("Beklenen görüş (TAF - TSİ):")
-            lines.extend(item["line"] for item in lows)
-    if metar:
-        lines.append("")
-        lines.append(metar)
-    if taf and not metar:
-        lines.append("")
-        lines.append(taf)
+def level_of(vis):
+    """0 = hepsinin üstünde, 1 = 3000 ve altı, 2 = 2000 ve altı, 3 = 1000 ve altı."""
+    return sum(1 for t in LEVELS if vis <= t)
+
+
+ARROW = {"down": "🔴⬇️", "up": "🟢⬆️", "same": "⚪➡️", "none": "⚠️"}
+WORD = {"down": "GÖRÜŞ DÜŞTÜ", "up": "GÖRÜŞ YÜKSELDİ", "same": "GÖRÜŞ DEĞİŞMEDİ",
+        "none": "GÖRÜŞ EŞİK ALTINDA"}
+
+
+def dir_of(vis, prev):
+    if prev is None:
+        return "none"
+    return "down" if vis < prev else "up" if vis > prev else "same"
+
+
+def band_line(vis):
+    lvl = level_of(vis)
+    if lvl == 0:
+        return None
+    nxt = f"sonraki eşik: {LEVELS[lvl]} m" if lvl < len(LEVELS) else "son eşik"
+    return f"EŞİK: {LEVELS[lvl - 1]} m ve altı • {nxt}"
+
+
+def build_body(vis, prev, metar, taf, now, extra=None):
+    d = dir_of(vis, prev)
+    lines = []
+    if extra:
+        lines += [extra, ""]
+    bl = band_line(vis)
+    if bl:
+        lines.append(bl)
+    lines.append(f"GÖRÜŞ: {vis} m {ARROW[d]}" + (f" (önceki: {prev} m)" if prev is not None else ""))
+    obs_dt = _obs_key(metar, now)
+    lines += ["", f"METAR/SPECI (TSİ {(obs_dt + TR_OFFSET).strftime('%H.%M')}):" if obs_dt else "METAR/SPECI:",
+              metar, ""]
+    lines += taf_block(taf, now)
     return "\n".join(lines)
 
 
-# ----------------------------------------------------------------- durum dosyası (kişi başına)
+def send_alert(vis, prev, metar, taf, repeat=False, topic=None, title_prefix=""):
+    now = utcnow()
+    d = dir_of(vis, prev)
+    title = f"{title_prefix}{ARROW[d]} {STATION} {WORD[d]}: {vis} m"
+    body = build_body(vis, prev, metar, taf, now)
+    if repeat:
+        title = f"⚠️ GÖRMEMİŞ OLABİLİRSİNİZ — {title}"
+        body = "Bu uyarı henüz onaylanmadı. Tamam👍 butonuna basılınca tekrarlar durur.\n\n" + body
+    notify(topic or ALARM_TOPIC, title, body, 5, [], [ACK_BTN()])
+
+
+def send_recovery(vis, prev, metar, taf, topic=None, title_prefix=""):
+    now = utcnow()
+    extra = (f"Görüş {TOP} m'nin üstüne çıktı. Bundan sonra {TOP} m üstündeki yükselişler "
+             f"bildirilmez; tekrar {TOP} m ve altına inerse haber verilir.")
+    body = build_body(vis, prev, metar, taf, now, extra=extra)
+    notify(topic or ALARM_TOPIC, f"{title_prefix}{ARROW['up']} {STATION} GÖRÜŞ DÜZELDİ: {vis} m",
+           body, 4, [])
+
+
+# ----------------------------------------------------------------- durum dosyası
 def default_state():
-    return {"enabled": True, "ctl_ts": 0, "level": 0, "acked": False,
-            "alert_start": 0, "last_obs": "", "last_vis": 99999, "hb": "", "taf_keys": []}
+    return {"level": 0, "acked": False, "alert_start": 0, "last_sent": 0, "alert_prev": None,
+            "last_obs": "", "last_vis": None, "taf_keys": [], "hb_done": [], "fail": 0}
 
 
 def load_all():
@@ -341,221 +409,127 @@ def save_all(data):
         json.dump(data, f, indent=1, sort_keys=True, ensure_ascii=False)
 
 
-# ----------------------------------------------------------------- açma / kapama
-def apply_commands(cfg, state):
-    since = str(state["ctl_ts"] + 1) if state["ctl_ts"] else "12h"
-    result = None
-    for t, msg in poll_topic(cfg["ctl_topic"], since):
-        if t <= state["ctl_ts"]:
-            continue
-        state["ctl_ts"] = t
-        if msg in ("ac", "aç", "on", "aktif", "başlat", "baslat"):
-            result = True
-        elif msg in ("kapat", "off", "kapa", "durdur"):
-            result = False
-    if result is not None and result != state["enabled"]:
-        state["enabled"] = result
-        if result:
-            notify(cfg, "Takip AÇIK",
-                   f"{STATION} görüş takibi açıldı (eşik {cfg['top']} m).",
-                   3, ["white_check_mark"], [BTN_OFF(cfg)])
-        else:
-            state["level"], state["acked"] = 0, False
-            notify(cfg, "Takip KAPALI", "Görüş takibi kapatıldı. Açmak için butona bas.",
-                   3, ["zzz"], [BTN_ON(cfg)])
-
-
-# ----------------------------------------------------------------- günlük mesaj
-def heartbeat(cfg, state, metar=None, vis=None, taf=None):
-    now = datetime.datetime.now(UTC)
-    today = now.strftime("%Y-%m-%d")
-    if now.hour < HEARTBEAT_HOUR_UTC or state["hb"] == today:
-        return
-    if state["enabled"]:
-        msg = format_vis_message(
-            vis, metar=metar, taf=taf, top=cfg["top"],
-            note=f"Takip AÇIK (eşik {cfg['top']} m)."
-        )
-        notify(cfg, "Sistem çalışıyor", msg, 2, ["white_check_mark"], [BTN_OFF(cfg)])
-        state["hb"] = today
-    # Takip kapalıyken hiçbir bildirim gönderilmez.
-
-
-# ----------------------------------------------------------------- METAR mantığı
-def level_of(vis, levels):
-    """0 = hepsinin üstünde, 1 = 1. eşik ve altı (3000), 2 = 2. eşik (2000), 3 = 3. eşik (1000)."""
-    return sum(1 for t in levels if vis <= t)
-
-
-def send_alert(cfg, prefix, vis, metar, taf=None):
-    lvl = level_of(vis, cfg["levels"])
-    msg = format_vis_message(
-        vis, metar=metar, taf=taf, top=cfg["top"],
-        note=f"Eşik bilgisi: {cfg['levels'][lvl - 1]} m ve altı."
-    )
-    notify(cfg, f"{STATION} {prefix}: {vis} m", msg, 5, ["warning", "fog"], [ACK(cfg)])
-
-
-def handle_metar(cfg, state, metar, vis, taf=None):
-    levels = cfg["levels"]
+# ----------------------------------------------------------------- ana mantık
+def handle_metar(st, metar, vis, taf):
+    now = utcnow()
     obs = metar.split()[1]
-    now_dt = datetime.datetime.now(UTC)
-    if state["last_obs"]:
-        last_dt, obs_dt = _obs_key(state["last_obs"], now_dt), _obs_key(obs, now_dt)
+    if st["last_obs"]:
+        last_dt, obs_dt = _obs_key(st["last_obs"], now), _obs_key(obs, now)
         if last_dt and obs_dt and obs_dt < last_dt:
-            print("Eski/bayat METAR yoksayıldı:", obs, "(son işlenen:", state["last_obs"], ")")
+            print("Eski/bayat rapor yoksayıldı:", obs, "(son işlenen:", st["last_obs"], ")")
             return
-    new_metar = obs != state["last_obs"]
-
-    if TEST_FOLLOW_ALL_CHANGES:
-        tr_clock = obs_tr_time(obs, now_dt)
-        first_run = not state["last_obs"]
-        vis_changed = (not first_run) and (vis != state["last_vis"])
-
-        if first_run:
-            msg = format_vis_message(
-                vis, metar=metar, taf=taf, top=cfg["top"],
-                note=f"İlk kontrol (METAR saati TSİ {tr_clock})."
-            )
-            notify(cfg, f"{STATION} ilk durum: {vis} m", msg, 3, ["eyes"], [ACK(cfg)])
-        elif new_metar:
-            msg = format_vis_message(
-                vis, metar=metar, taf=taf, top=cfg["top"],
-                note=f"Yeni METAR/SPECI (TSİ {tr_clock})."
-            )
-            notify(cfg, f"{STATION} yeni METAR ({tr_clock}): {vis} m", msg, 4, ["eyes"], [ACK(cfg)])
-        elif vis_changed:
-            msg = format_vis_message(
-                vis, metar=metar, taf=taf, top=cfg["top"],
-                note=f"Görüş değişti (önceki: {state['last_vis']} m, TSİ {tr_clock})."
-            )
-            notify(cfg, f"{STATION} görüş değişti: {vis} m", msg, 4, ["warning"], [ACK(cfg)])
-
-        state.update(last_obs=obs, last_vis=vis, level=0, acked=False)
-        return
-
-    lvl = level_of(vis, levels)
-    old = state["level"]
+    new_report = obs != st["last_obs"]
+    lvl, old, prev = level_of(vis), st["level"], st["last_vis"]
     now_ts = int(time.time())
-    sent = False
 
-    if lvl == 0:
-        if old > 0:
-            msg = format_vis_message(
-                vis, metar=metar, taf=taf, top=cfg["top"],
-                note=f"Görüş {levels[0]} m'nin üstüne çıktı."
-            )
-            notify(cfg, f"{STATION} görüş düzeldi: {vis} m", msg, 3, ["white_check_mark"])
-        state.update(level=0, acked=False)
-    else:
-        if lvl > old:                                   # bir alt banda düştü
-            send_alert(cfg, "GÖRÜŞ DÜŞTÜ", vis, metar, taf=taf)
-            state.update(acked=False, alert_start=now_ts)
-            sent = True
-        elif lvl < old:                                 # üst banda yükseldi, hâlâ eşiğin altında
-            msg = format_vis_message(
-                vis, metar=metar, taf=taf, top=cfg["top"],
-                note=f"Görüş {levels[lvl]} m'nin üstüne çıktı (şu an {levels[lvl - 1]} m ve altı)."
-            )
-            notify(cfg, f"{STATION} görüş yükseldi: {vis} m", msg, 3, ["information_source"])
-            sent = True
-        elif new_metar and lvl == len(levels) and vis != state["last_vis"]:
-            # en alt bantta her değişim bildirilir
-            if vis < state["last_vis"]:
-                send_alert(cfg, "GÖRÜŞ DAHA DA DÜŞTÜ", vis, metar, taf=taf)
-                state.update(acked=False, alert_start=now_ts)
-            else:
-                msg = format_vis_message(
-                    vis, metar=metar, taf=taf, top=cfg["top"],
-                    note=f"Önceki görüş: {state['last_vis']} m."
-                )
-                notify(cfg, f"{STATION} görüş yükseldi: {vis} m", msg, 3, ["information_source"])
-            sent = True
-        state["level"] = lvl
-
-        if not sent and not state["acked"]:             # onaylanana kadar 10 dk'da bir tekrar
-            if check_ack(cfg, state["alert_start"]):
-                state["acked"] = True
-            else:
-                send_alert(cfg, "GÖRÜŞ HÂLÂ DÜŞÜK", vis, metar, taf=taf)
-
-    state.update(last_obs=obs, last_vis=vis)
+    if lvl == 0:                                        # eşiğin üstünde
+        if old > 0 and new_report:
+            send_recovery(vis, prev, metar, taf)        # sadece 1 kez "düzeldi"
+        st.update(level=0, acked=False)
+    else:                                               # 3000 m ve altı
+        if new_report:                                  # her yeni METAR/SPECI bildirilir
+            send_alert(vis, prev, metar, taf)
+            st.update(acked=False, alert_start=now_ts, last_sent=now_ts, alert_prev=prev)
+        elif not st["acked"]:                           # onaylanana kadar ~5 dk'da bir tekrar
+            if check_ack(st["alert_start"]):
+                st["acked"] = True
+            elif time.time() - st["last_sent"] >= REPEAT_MIN_SECONDS:
+                send_alert(vis, st["alert_prev"], metar, taf, repeat=True)
+                st["last_sent"] = int(time.time())
+        st["level"] = lvl
+    st.update(last_obs=obs, last_vis=vis)
 
 
-def handle_taf(cfg, state, taf, cur_vis=None):
-    now = datetime.datetime.now(UTC)
-    new = [a for a in taf_low_groups(taf, now, cfg["top"]) if a["key"] not in state["taf_keys"]]
+def handle_taf(st, taf, cur_vis):
+    """TAF'ta görüşü eşik altına düşüren YENİ bir beklenti çıkarsa tek seferlik haber ver."""
+    now = utcnow()
+    items = taf_items(taf, now)
+    new = [a for a in items if a["low"] and a["key"] not in st["taf_keys"]]
     if not new:
         return
     low = min(a["vis"] for a in new)
-    lines = [
-        f"Şu anda anlık görüş: {cur_vis} m" if cur_vis is not None else "Şu anda anlık görüş: kontrol edilmedi",
-        "",
-        "Beklenen görüş (TAF - TSİ):",
-    ]
-    lines.extend(a["line"] for a in new)
-    lines.append("")
-    lines.append(taf)
-    notify(cfg, f"{STATION} TAF BEKLENTİSİ: görüş {low} m", "\n".join(lines), 4, ["crystal_ball"])
-    state["taf_keys"] = (state["taf_keys"] + [a["key"] for a in new])[-60:]
+    lines = [f"Şu anda anlık görüş: {cur_vis} m" if cur_vis is not None else "", "",
+             "TAF beklentisi (TSİ):"] + [a["line"] for a in items]
+    notify(ALARM_TOPIC, f"🔮 {STATION} TAF: görüş {low} m bekleniyor", "\n".join(lines).strip(), 4, [])
+    st["taf_keys"] = (st["taf_keys"] + [a["key"] for a in new])[-60:]
 
 
-# ----------------------------------------------------------------- ana akış
+def heartbeat(st, metar, vis):
+    """Sadece yönetici konusuna, günde 2 kez 'sistem çalışıyor'."""
+    if not ADMIN_TOPIC:
+        return
+    now = utcnow()
+    today = now.strftime("%Y-%m-%d")
+    due = [h for h in HEARTBEAT_HOURS_UTC if now.hour >= h]
+    if not due:
+        return
+    slot = f"{today}-{max(due)}"
+    if slot in st["hb_done"]:
+        return
+    notify(ADMIN_TOPIC, "✅ Sistem çalışıyor",
+           f"{STATION} görüş alarmı aktif (eşik {TOP} m).\nSon görüş: {vis} m, seviye: {level_of(vis)}.\n{metar}",
+           2, [])
+    st["hb_done"] = (st["hb_done"] + [x for x in (f"{today}-{h}" for h in due) if x not in st["hb_done"]])[-6:]
+
+
+def run_tests(mode):
+    now = utcnow()
+    if mode == "1":
+        notify(ALARM_TOPIC, "Test bildirimi", "Alarm sistemi çalışıyor. Tamam👍 butonunu deneyebilirsin.",
+               5, [], [ACK_BTN()])
+        if ADMIN_TOPIC:
+            notify(ADMIN_TOPIC, "Yönetici testi", "Yönetici konusu çalışıyor.", 3, [])
+        print("Test bildirimleri gönderildi.")
+        return
+    # mode == "2": örnek biçimleri göster (arkadaşlar rahatsız olmasın diye yönetici konusuna)
+    topic = ADMIN_TOPIC or ALARM_TOPIC
+    t0 = now - datetime.timedelta(minutes=40)
+    tok = lambda dt: dt.strftime("%d%H%M") + "Z"
+    metar = lambda v, wx="": f"{STATION} {tok(t0)} 23004KT {v}{wx} BKN025 08/05 Q1009 NOSIG"
+    ts_ = lambda h: (now + datetime.timedelta(hours=h)).strftime("%d%H")
+    taf = (f"{STATION} {tok(now - datetime.timedelta(hours=1))} {ts_(-1)}/{ts_(23)} 23006KT 9999 SCT040 "
+           f"TEMPO {ts_(3)}/{ts_(7)} 2500 BR -RA PROB40 TEMPO {ts_(8)}/{ts_(11)} 1500 TSRA")
+    P = "ÖRNEK • "
+    send_alert(2000, 3000, metar(2000, " BR"), taf, topic=topic, title_prefix=P)
+    send_alert(2500, 1500, metar(2500), taf, topic=topic, title_prefix=P)
+    send_alert(800, 800, metar(800, " FG"), taf, repeat=True, topic=topic, title_prefix=P)
+    send_recovery(3500, 2500, metar(3500), taf, topic=topic, title_prefix=P)
+    print("Örnek bildirimler gönderildi:", topic == ADMIN_TOPIC and "yönetici konusu" or "alarm konusu")
+
+
 def main():
-    cfgs = [make_cfg(p) for p in PEOPLE]
-
-    if os.environ.get("TEST") == "1":
-        for cfg in cfgs:
-            notify(cfg, "Test bildirimi", "Alarm sistemi çalışıyor. Butonları deneyebilirsin.",
-                   5, ["white_check_mark"], [ACK(cfg), BTN_ON(cfg), BTN_OFF(cfg)])
-        print("Test bildirimleri gönderildi:", [c["name"] for c in cfgs])
+    mode = os.environ.get("TEST", "").strip()
+    if mode in ("1", "2"):
+        run_tests(mode)
         return
 
     data = load_all()
-    for cfg in cfgs:
-        data.setdefault(cfg["name"], default_state())
-        data[cfg["name"]] = {**default_state(), **data[cfg["name"]]}
-
-    cache = {}
-
-    def metar_vis():
-        if "m" not in cache:
-            try:
-                metar = get_metar()
-                cache["m"] = (metar, parse_visibility(metar))
-                print("METAR:", metar, "| görüş (m):", cache["m"][1])
-            except Exception as e:
-                print("METAR alınamadı:", e)
-                cache["m"] = (None, None)
-        return cache["m"]
-
-    def taf_text():
-        if "t" not in cache:
-            cache["t"] = get_taf()
-            print("TAF:", cache["t"])
-        return cache["t"]
-
-    for cfg in cfgs:
-        state = data[cfg["name"]]
+    st = {**default_state(), **data.get(STATE_KEY, {})}
+    try:
         try:
-            apply_commands(cfg, state)
-            if not state["enabled"]:
-                print(cfg["name"], ": takip kapalı.")
-                heartbeat(cfg, state)
-                continue
-            metar, vis = metar_vis()
-            taf = taf_text()
-            if metar is None:
-                continue
-            heartbeat(cfg, state, metar, vis, taf=taf)
-            if vis is not None:
-                handle_metar(cfg, state, metar, vis, taf=taf)
-            if taf:
-                handle_taf(cfg, state, taf, cur_vis=vis)
+            metar = get_metar()
         except Exception as e:
-            print(cfg["name"], ": hata:", e)
-
-    save_all(data)
+            st["fail"] += 1
+            print("METAR alınamadı:", e, "| art arda başarısız:", st["fail"])
+            if ADMIN_TOPIC and st["fail"] == FAIL_ALERT_COUNT:
+                notify(ADMIN_TOPIC, "⚠️ METAR alınamıyor",
+                       f"Veri kaynaklarına art arda {FAIL_ALERT_COUNT} kez ulaşılamadı.", 4, [])
+            return
+        st["fail"] = 0
+        vis = parse_visibility(metar)
+        taf = get_taf()
+        print("METAR:", metar, "| görüş (m):", vis)
+        print("TAF:", taf)
+        if vis is None:
+            print("Görüş okunamadı, atlanıyor.")
+            return
+        heartbeat(st, metar, vis)
+        handle_metar(st, metar, vis, taf)
+        if taf:
+            handle_taf(st, taf, vis)
+    finally:
+        data[STATE_KEY] = st
+        save_all(data)
 
 
 if __name__ == "__main__":
