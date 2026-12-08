@@ -34,7 +34,7 @@ ACK_TOPIC = ALARM_TOPIC + "-ack"   # "Tamam👍" butonu buraya yazar (abone olma
 TOP = LEVELS[0]
 STATE_FILE = "state.json"
 STATE_KEY = "alarm"
-UA = {"User-Agent": "metar-gorus-alarm/4.2"}
+UA = {"User-Agent": "metar-gorus-alarm/4.3"}
 UTC = datetime.timezone.utc
 TR_OFFSET = datetime.timedelta(hours=3)
 
@@ -433,7 +433,7 @@ def send_recovery(vis, prev, metar, taf, topic=None, title_prefix=""):
 def default_state():
     return {"level": 0, "acked": False, "alert_start": 0, "last_sent": 0, "alert_prev": None,
             "last_obs": "", "last_vis": None, "taf_keys": [], "hb_done": [], "fail": 0,
-            "feed_obs": "", "feed_taf": "", "mgm_seen": []}
+            "feed_obs": "", "feed_taf": "", "mgm_seen": [], "hourly_ok": ""}
 
 
 def load_all():
@@ -467,6 +467,16 @@ def handle_metar(st, metar, vis, taf):
         if old > 0 and new_report:
             send_recovery(vis, prev, metar, taf)
         st.update(level=0, acked=False)
+        hour_slot = (now + TR_OFFSET).strftime("%Y-%m-%d-%H")
+        if st.get("hourly_ok") != hour_slot:
+            notify(
+                ALARM_TOPIC,
+                f"🛡️ {STATION} Alarm Sistemi Aktif",
+                f"Alarm sistemi aktif. Şu anki görüş: {vis} m; {TOP} m ve altına düşerse bilgi verilecek.",
+                2,
+                [],
+            )
+            st["hourly_ok"] = hour_slot
     else:
         if new_report:
             send_alert(vis, prev, metar, taf)
