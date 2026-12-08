@@ -31,6 +31,9 @@ jobs:
           NTFY_ALARM_TOPIC: ${{ secrets.NTFY_ALARM_TOPIC }}
           NTFY_ADMIN_TOPIC: ${{ secrets.NTFY_ADMIN_TOPIC }}
           NTFY_PEOPLE: ${{ secrets.NTFY_PEOPLE }}
+          NTFY_FEED_TOPIC: ${{ secrets.NTFY_FEED_TOPIC }}
+          SYSTEM_ENABLED: ${{ vars.SYSTEM_ENABLED }}
+
         run: python check_metar.py
       - name: Durumu kaydet
         run: |
