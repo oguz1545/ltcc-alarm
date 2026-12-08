@@ -468,7 +468,13 @@ def handle_metar(st, metar, vis, taf):
             send_recovery(vis, prev, metar, taf)
         st.update(level=0, acked=False)
         hour_slot = (now + TR_OFFSET).strftime("%Y-%m-%d-%H")
-        if st.get("hourly_ok") != hour_slot:
+        latest_st = {**default_state(), **load_all().get(STATE_KEY, {})}
+        if st.get("hourly_ok") != hour_slot and latest_st.get("hourly_ok") != hour_slot:
+            st["hourly_ok"] = hour_slot
+            st.update(last_obs=obs, last_vis=vis)
+            all_data = load_all()
+            all_data[STATE_KEY] = st
+            save_all(all_data)
             notify(
                 ALARM_TOPIC,
                 f"🛡️ {STATION} Alarm Sistemi Aktif",
@@ -476,7 +482,6 @@ def handle_metar(st, metar, vis, taf):
                 2,
                 [],
             )
-            st["hourly_ok"] = hour_slot
     else:
         if new_report:
             send_alert(vis, prev, metar, taf)
