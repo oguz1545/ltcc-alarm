@@ -2,11 +2,11 @@ name: LTCC gorus kontrol
 
 on:
   schedule:
-    - cron: "*/5 * * * *"   # her 10 dakikada bir
+    - cron: "*/5 * * * *"   # yedek zamanlayici (asil tetik cron-job.org)
   workflow_dispatch:
     inputs:
       test:
-        description: "Test bildirimi gonder (1 yaz)"
+        description: "Test: 1 = kisa test, 2 = ornek bildirim bicimleri, 0 = normal calisma"
         required: false
         default: "0"
 
@@ -28,6 +28,8 @@ jobs:
       - name: METAR kontrol
         env:
           TEST: ${{ github.event.inputs.test }}
+          NTFY_ALARM_TOPIC: ${{ secrets.NTFY_ALARM_TOPIC }}
+          NTFY_ADMIN_TOPIC: ${{ secrets.NTFY_ADMIN_TOPIC }}
           NTFY_PEOPLE: ${{ secrets.NTFY_PEOPLE }}
         run: python check_metar.py
       - name: Durumu kaydet
