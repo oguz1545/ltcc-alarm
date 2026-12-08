@@ -17,14 +17,14 @@
   "alert_prev": null,
   "alert_start": 0,
   "fail": 0,
-  "feed_obs": "081820Z",
+  "feed_obs": "081850Z",
   "feed_taf": "LTCC 081640Z 0818/0918 32015KT CAVOK TEMPO 0818/0821 30020G30KT BECMG 0907/0910 VRB02KT",
   "hb_done": [
    "2026-12-08-5",
    "2026-12-08-14"
   ],
   "hourly_ok": "2026-12-08-21",
-  "last_obs": "081820Z",
+  "last_obs": "081850Z",
   "last_sent": 0,
   "last_vis": 10000,
   "level": 0,
