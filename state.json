@@ -17,19 +17,19 @@
   "alert_prev": null,
   "alert_start": 0,
   "fail": 0,
-  "feed_obs": "082320Z",
+  "feed_obs": "082350Z",
   "feed_taf": "LTCC 082240Z 0900/0924",
   "hb_done": [
    "2026-12-08-5",
    "2026-12-08-14"
   ],
   "hourly_ok": "2026-12-09-02",
-  "last_obs": "082320Z",
+  "last_obs": "082350Z",
   "last_sent": 0,
   "last_vis": 10000,
   "level": 0,
-  "mgm_fail": 44,
-  "mgm_last": 1796773830,
+  "mgm_fail": 45,
+  "mgm_last": 1796774122,
   "mgm_seen": [],
   "taf_keys": []
  }
