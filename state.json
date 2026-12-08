@@ -11,5 +11,17 @@
   "taf_keys": [
    "TEMPO|PROB40|0719/0723|2500"
   ]
+ },
+ "alarm": {
+  "acked": false,
+  "alert_prev": null,
+  "alert_start": 0,
+  "fail": 0,
+  "hb_done": [],
+  "last_obs": "081150Z",
+  "last_sent": 0,
+  "last_vis": 9999,
+  "level": 0,
+  "taf_keys": []
  }
 }
