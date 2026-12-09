@@ -24,13 +24,13 @@
    "2026-12-08-14",
    "2026-12-09-5"
   ],
-  "hourly_ok": "2026-12-09-11",
+  "hourly_ok": "2026-12-09-12",
   "last_obs": "090850Z",
   "last_sent": 0,
   "last_vis": 10000,
   "level": 0,
-  "mgm_fail": 156,
-  "mgm_last": 1796806579,
+  "mgm_fail": 157,
+  "mgm_last": 1796806858,
   "mgm_seen": [],
   "taf_keys": []
  }
