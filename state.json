@@ -17,7 +17,7 @@
   "alert_prev": null,
   "alert_start": 0,
   "fail": 0,
-  "feed_obs": "091920Z",
+  "feed_obs": "091950Z",
   "feed_taf": "LTCC 091640Z 0918/1018",
   "hb_done": [
    "2026-12-08-5",
@@ -26,7 +26,7 @@
    "2026-12-09-14"
   ],
   "hourly_ok": "2026-12-09-22",
-  "last_obs": "091920Z",
+  "last_obs": "091950Z",
   "last_sent": 0,
   "last_vis": 10000,
   "level": 0,
