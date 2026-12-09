@@ -17,14 +17,14 @@
   "alert_prev": null,
   "alert_start": 0,
   "fail": 0,
-  "feed_obs": "090420Z",
+  "feed_obs": "090450Z",
   "feed_taf": "LTCC 082240Z 0900/0924",
   "hb_done": [
    "2026-12-08-5",
    "2026-12-08-14"
   ],
   "hourly_ok": "2026-12-09-07",
-  "last_obs": "090420Z",
+  "last_obs": "090450Z",
   "last_sent": 0,
   "last_vis": 10000,
   "level": 0,
