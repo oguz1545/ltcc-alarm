@@ -18,7 +18,7 @@
   "alert_start": 0,
   "fail": 0,
   "feed_obs": "092250Z",
-  "feed_taf": "LTCC 091640Z 0918/1018",
+  "feed_taf": "LTCC 092240Z 1000/1024",
   "hb_done": [
    "2026-12-08-5",
    "2026-12-08-14",
@@ -33,6 +33,9 @@
   "mgm_fail": 331,
   "mgm_last": 1796857185,
   "mgm_seen": [],
-  "taf_keys": []
+  "taf_keys": [
+   "TEMPO|PROB40|1017/1020|1200",
+   "TEMPO||1020/1024|1200"
+  ]
  }
 }
