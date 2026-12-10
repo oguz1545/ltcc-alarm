@@ -17,7 +17,7 @@
   "alert_prev": null,
   "alert_start": 0,
   "fail": 0,
-  "feed_obs": "101250Z",
+  "feed_obs": "101320Z",
   "feed_taf": "LTCC 101040Z 1012/1112",
   "hb_done": [
    "2026-12-08-5",
@@ -27,12 +27,12 @@
    "2026-12-10-5"
   ],
   "hourly_ok": "2026-12-10-16",
-  "last_obs": "101250Z",
+  "last_obs": "101320Z",
   "last_sent": 0,
   "last_vis": 9999,
   "level": 0,
-  "mgm_fail": 505,
-  "mgm_last": 1796908836,
+  "mgm_fail": 506,
+  "mgm_last": 1796909129,
   "mgm_seen": [],
   "taf_keys": [
    "TEMPO|PROB40|1017/1020|1200",
