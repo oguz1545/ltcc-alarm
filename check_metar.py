@@ -236,13 +236,40 @@ def _is_checked(cell_html):
     return bool(re.search(r"<input\b[^>]*\bchecked\b", cell_html, re.I))
 
 
+def mgm_diag(page):
+    """MGM sayfasının neden okunamadığını anlamak için özet bilgi."""
+    title = re.search(r"<title[^>]*>(.*?)</title>", page, re.S | re.I)
+    visible = re.sub(r"\s+", " ", _clean_html_cell(page))
+    m = re.search(r"d\wyarbak", page, re.I)
+    around = ""
+    if m:
+        around = re.sub(r"\s+", " ", page[max(0, m.start() - 350): m.start() + 450])
+    return {
+        "bayt": len(page.encode("utf-8", errors="replace")),
+        "baslik": re.sub(r"\s+", " ", title.group(1)).strip() if title else "(başlık yok)",
+        "tr": len(re.findall(r"<tr\b", page, re.I)),
+        "td": len(re.findall(r"<td\b", page, re.I)),
+        "diyarbakir_geciyor": bool(m),
+        "gorunen_metin": visible[:260],
+        "ham_parca": around,
+    }
+
+
+def mgm_diag_short(page):
+    d = mgm_diag(page)
+    return (f"{d['bayt']} bayt, başlık: {d['baslik'][:60]}, <tr>: {d['tr']}, <td>: {d['td']}, "
+            f"Diyarbakır metni var mı: {'evet' if d['diyarbakir_geciyor'] else 'hayır'}, "
+            f"görünen metin: {d['gorunen_metin'][:120]}")
+
+
 def get_mgm_warnings():
     """MGM Meydan Uyarı listesi. Dönen: (Diyarbakır ihbarları, okunan toplam ihbar satırı sayısı).
     Sütunlar SAĞDAN sayılır: Meydan | Uyarı Zamanı | Geçerlilik | Uyarı No | Hadise | İptal | Güncelleme."""
     page = http_get(MGM_WARNING_URL, timeout=10)
     out, total = [], 0
-    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, flags=re.S | re.I):
-        cells = re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, flags=re.S | re.I)
+    for row in re.split(r"<tr\b[^>]*>", page, flags=re.I)[1:]:
+        cells = re.split(r"<t[dh]\b[^>]*>", row, flags=re.I)[1:]
+        cells = [re.sub(r"</t[dh]>.*$", "", c, flags=re.S | re.I) for c in cells]
         if len(cells) < 7:
             continue
         vals = [_clean_html_cell(c) for c in cells]
@@ -262,6 +289,8 @@ def get_mgm_warnings():
             "url": url, "zaman": zaman, "peryot": re.sub(r"\s+", "", peryot), "uyari_no": vals[-4],
             "hadise": vals[-3], "iptal": iptal, "guncelleme": guncelleme,
         })
+    if total == 0:
+        raise RuntimeError("ihbar tablosu okunamadı | " + mgm_diag_short(page))
     return out, total
 
 
@@ -692,13 +721,42 @@ def heartbeat(st, metar, vis):
     slot = f"{today}-{max(due)}"
     if slot in st["hb_done"]:
         return
-    notify(ADMIN_TOPIC, "✅ Sistem çalışıyor",
-           f"{STATION} görüş alarmı aktif (eşik {TOP} m).\nSon görüş: {vis} m, seviye: {level_of(vis)}.\n{metar}",
-           2, [])
+    mark = f"Kontrol: {slot}"
+    if not already_sent(ADMIN_TOPIC, mark, window=6 * 3600):
+        notify(ADMIN_TOPIC, "✅ Sistem çalışıyor",
+               f"{STATION} görüş alarmı aktif (eşik {TOP} m).\nSon görüş: {vis} m, seviye: {level_of(vis)}.\n{metar}\n{mark}",
+               2, [])
     st["hb_done"] = (st["hb_done"] + [x for x in (f"{today}-{h}" for h in due) if x not in st["hb_done"]])[-6:]
 
 
+def run_mgm_diagnostic():
+    topic = ADMIN_TOPIC or ALARM_TOPIC
+    try:
+        page = http_get(MGM_WARNING_URL, timeout=15)
+    except Exception as e:
+        notify(topic, "🔎 MGM teşhis: sayfaya ULAŞILAMADI", f"Hata: {e}", 3, [])
+        print("MGM sayfasına ulaşılamadı:", e)
+        return
+    d = mgm_diag(page)
+    try:
+        warnings, total = get_mgm_warnings()
+        sonuc = f"OKUNDU: toplam {total} ihbar satırı, Diyarbakır: {len(warnings)}"
+        for w in warnings[:3]:
+            sonuc += f"\n • No {w['uyari_no']} | {w['hadise']} | {w['peryot']} | iptal={w['iptal']} güncelleme={w['guncelleme']}"
+        baslik = "🔎 MGM teşhis: OKUNDU ✅"
+    except Exception as e:
+        sonuc, baslik = f"OKUNAMADI: {e}", "🔎 MGM teşhis: OKUNAMADI ❌"
+    msg = (f"{sonuc}\n\nSayfa: {d['bayt']} bayt\nBaşlık: {d['baslik']}\n<tr>: {d['tr']}  <td>: {d['td']}\n"
+           f"'Diyarbakır' metni var mı: {'evet' if d['diyarbakir_geciyor'] else 'hayır'}\n\n"
+           f"Görünen metin:\n{d['gorunen_metin']}\n\nHam parça (Diyarbakır çevresi):\n{d['ham_parca'] or '-'}")
+    notify(topic, baslik, msg, 3, [])
+    print(baslik)
+
+
 def run_tests(mode):
+    if mode == "3":
+        run_mgm_diagnostic()
+        return
     now = utcnow()
     if mode == "1":
         notify(ALARM_TOPIC, "Test bildirimi", "Alarm sistemi çalışıyor. Tamam👍 butonunu deneyebilirsin.",
@@ -726,7 +784,7 @@ def run_tests(mode):
 
 def main():
     mode = os.environ.get("TEST", "").strip()
-    if mode in ("1", "2"):
+    if mode in ("1", "2", "3"):
         run_tests(mode)
         return
 
