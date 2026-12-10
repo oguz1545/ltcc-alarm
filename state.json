@@ -26,13 +26,13 @@
    "2026-12-09-14",
    "2026-12-10-5"
   ],
-  "hourly_ok": "2026-12-10-09",
+  "hourly_ok": "2026-12-10-10",
   "last_obs": "100650Z",
   "last_sent": 0,
   "last_vis": 10000,
   "level": 0,
-  "mgm_fail": 428,
-  "mgm_last": 1796885726,
+  "mgm_fail": 429,
+  "mgm_last": 1796886061,
   "mgm_seen": [],
   "taf_keys": [
    "TEMPO|PROB40|1017/1020|1200",
