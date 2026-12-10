@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       test:
-        description: "Test: 1 = kisa test, 2 = ornek bildirim bicimleri, 0 = normal calisma"
+        description: "Test: 1 = kisa test, 2 = ornek bildirim bicimleri, 3 = MGM ihbar sayfasi teshisi, 0 = normal calisma"
         required: false
         default: "0"
 
@@ -22,6 +22,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main          # kuyrukta beklese bile HER ZAMAN en guncel durumu al
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -41,6 +43,14 @@ jobs:
           git add state.json || true
           if ! git diff --staged --quiet; then
             git commit -m "durum guncelle"
-            git pull --rebase origin main
-            git push
+            for i in 1 2 3 4 5; do
+              # Cakisma olursa bu calismanin (en yeni) durumu kazanir
+              if git pull --rebase -X theirs origin main && git push; then
+                exit 0
+              fi
+              git rebase --abort 2>/dev/null || true
+              sleep 3
+            done
+            echo "Durum kaydedilemedi. Kritik degil, sonraki calismada tekrar denenir."
           fi
+          exit 0
