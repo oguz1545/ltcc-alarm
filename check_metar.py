@@ -69,7 +69,8 @@ def ACK_BTN():
 def notify(topic, title, message, priority=3, tags=None, actions=None, click=None):
     if not topic:
         return
-    payload = {"topic": topic, "title": title, "message": message[:3900],
+    payload = {"topic": topic, "title": title,
+               "message": message.encode("utf-8")[:3900].decode("utf-8", errors="ignore"),
                "priority": priority, "tags": tags or []}
     if actions:
         payload["actions"] = actions
@@ -753,7 +754,41 @@ def run_mgm_diagnostic():
     print(baslik)
 
 
+def run_mgm_discovery():
+    """Tablonun JavaScript ile nereden yüklendiğini bulur ve sonucu yönetici konusuna yazar."""
+    topic = ADMIN_TOPIC or ALARM_TOPIC
+    try:
+        page = http_get(MGM_WARNING_URL, timeout=15)
+    except Exception as e:
+        notify(topic, "🔎 MGM keşif: sayfaya ulaşılamadı", f"Hata: {e}", 3, [])
+        return
+    m = re.search(r"getirDosya", page)
+    inline = re.sub(r"\s+", " ", page[max(0, m.start() - 250): m.start() + 700]) if m else "(getirDosya çağrısı yok)"
+    srcs = re.findall(r"""<script[^>]+src=["']([^"']+)["']""", page, re.I)
+    notify(topic, "🔎 MGM keşif 1/2: sayfa",
+           "Sayfadaki betikler:\n" + "\n".join(f"- {x}" for x in srcs[:15]) +
+           "\n\nSatır içi çağrı:\n" + inline, 3, [])
+    cand = [u for u in srcs if re.search(r"uyr|mydn|meydan", u, re.I)] or srcs
+    parts = []
+    for u in cand[:3]:
+        full = urllib.parse.urljoin(MGM_WARNING_URL, html_lib.unescape(u))
+        try:
+            js = http_get(full, timeout=15)
+        except Exception as e:
+            parts.append(f"{full}\nHATA: {e}")
+            continue
+        i = js.find("getirDosya")
+        snippet = re.sub(r"\s+", " ", js[max(0, i - 100): i + 1300]) if i >= 0 else f"(getirDosya yok, {len(js)} bayt)"
+        urls = sorted(set(re.findall(r"""["']([^"'\s]*\.(?:aspx|ashx|asmx|json|txt|xml|html?|php|svc)[^"'\s]*)["']""", js, re.I)))[:12]
+        parts.append(f"{full} ({len(js)} bayt)\nAdres adayları: {urls}\n{snippet}")
+    notify(topic, "🔎 MGM keşif 2/2: betik", "\n\n".join(parts) or "İlgili betik bulunamadı.", 3, [])
+    print("MGM keşif mesajları gönderildi.")
+
+
 def run_tests(mode):
+    if mode == "4":
+        run_mgm_discovery()
+        return
     if mode == "3":
         run_mgm_diagnostic()
         return
@@ -784,7 +819,7 @@ def run_tests(mode):
 
 def main():
     mode = os.environ.get("TEST", "").strip()
-    if mode in ("1", "2", "3"):
+    if mode in ("1", "2", "3", "4"):
         run_tests(mode)
         return
 
