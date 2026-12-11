@@ -754,6 +754,40 @@ def run_mgm_diagnostic():
     print(baslik)
 
 
+MGM_XML_URL = "https://hezarfen.mgm.gov.tr/UyariMeydan/xmlGetir.ashx?dosya=MeydanUyariSistemi.xml"
+MGM_JS_URL = "https://hezarfen.mgm.gov.tr/UyariMeydan/MydnUyrJs.js?v=1.0"
+
+
+def run_mgm_xml_discovery():
+    """MGM ihbar verisinin XML yapısını (alan adlarını) yönetici konusuna yazar."""
+    topic = ADMIN_TOPIC or ALARM_TOPIC
+    try:
+        xml = http_get(MGM_XML_URL, timeout=15)
+    except Exception as e:
+        notify(topic, "🔎 MGM XML: ulaşılamadı", f"Hata: {e}", 3, [])
+        return
+    counts = {}
+    for t in re.findall(r"<([A-Za-z_][\w\-.:]*)[\s>/]", xml):
+        counts[t] = counts.get(t, 0) + 1
+    tags = ", ".join(f"{k}:{v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])[:25])
+    head = re.sub(r"\s+", " ", xml[:900])
+    m = re.search(r"d\wyarbak", xml, re.I)
+    around = re.sub(r"\s+", " ", xml[max(0, m.start() - 800): m.start() + 800]) if m else "(Diyarbakır geçmiyor)"
+    notify(topic, "🔎 MGM XML 1/2: veri",
+           f"{len(xml.encode('utf-8', errors='replace'))} bayt\nEtiketler: {tags}\n\nBaşlangıç:\n{head}\n\nDiyarbakır çevresi:\n{around}", 3, [])
+    try:
+        js = http_get(MGM_JS_URL, timeout=15)
+    except Exception as e:
+        notify(topic, "🔎 MGM XML 2/2: betik alınamadı", f"Hata: {e}", 3, [])
+        return
+    parts = []
+    for key, size in (("dosyaAdi =", 220), ("kokNode", 220), ("MydnUyrJs.teklhbar = function", 2400)):
+        i = js.find(key)
+        parts.append(f"[{key}]\n" + (re.sub(r"\s+", " ", js[max(0, i - 60): i + size]) if i >= 0 else "(yok)"))
+    notify(topic, "🔎 MGM XML 2/2: betik", "\n\n".join(parts), 3, [])
+    print("MGM XML keşif mesajları gönderildi.")
+
+
 def run_mgm_discovery():
     """Tablonun JavaScript ile nereden yüklendiğini bulur ve sonucu yönetici konusuna yazar."""
     topic = ADMIN_TOPIC or ALARM_TOPIC
@@ -786,6 +820,9 @@ def run_mgm_discovery():
 
 
 def run_tests(mode):
+    if mode == "5":
+        run_mgm_xml_discovery()
+        return
     if mode == "4":
         run_mgm_discovery()
         return
@@ -819,7 +856,7 @@ def run_tests(mode):
 
 def main():
     mode = os.environ.get("TEST", "").strip()
-    if mode in ("1", "2", "3", "4"):
+    if mode in ("1", "2", "3", "4", "5"):
         run_tests(mode)
         return
 
