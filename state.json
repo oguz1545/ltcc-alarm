@@ -13,7 +13,7 @@
   ]
  },
  "alarm": {
-  "acked": false,
+  "acked": true,
   "alert_prev": 1600,
   "alert_start": 1797012266,
   "fail": 0,
@@ -33,7 +33,7 @@
   "last_vis": 1600,
   "level": 2,
   "mgm_fail": 0,
-  "mgm_last": 1797012051,
+  "mgm_last": 1797012325,
   "mgm_seen": [
    "90839|-|-|2026-12-10T18:22:47.793",
    "90838|-|-|2026-12-10T18:18:44.983"
