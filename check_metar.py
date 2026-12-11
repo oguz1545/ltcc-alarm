@@ -9,11 +9,15 @@ import time
 import unicodedata
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 
 # ===================== AYARLAR (nadiren değişir) =====================
 STATION = "LTCC"
 TARGET_AIRPORT = "DİYARBAKIR"
 MGM_WARNING_URL = "https://hezarfen.mgm.gov.tr/UyariMeydan/Default.aspx"
+MGM_XML_URL = "https://hezarfen.mgm.gov.tr/UyariMeydan/xmlGetir.ashx?dosya=MeydanUyariSistemi.xml"  # sayfanın tabloyu çektiği gerçek veri kaynağı
+MGM_STATIONS = ("LTCC",)           # Hangi meydanların ihbarları izlenir (ICAO kodu)
+MGM_INCLUDE_LINKED = True          # True: LTCC'ye bağlı meydanların (örn. Şanlıurfa/GAP) ihbarları da gelir; False: sadece LTCC
 LEVELS = (3000, 2000, 1000)        # Eşikler (metre). Eşiğin kendisi de DAHİLDİR (3000 m = alarm).
 REPEAT_MIN_SECONDS = 270           # Onaylanmayan alarm bildirimi ~5 dk'da bir tekrar edilir
 HEARTBEAT_HOURS_UTC = (5, 14)      # Yönetici konusuna günde 2 kez "çalışıyor" (TSİ 08:00 ve 17:00)
@@ -233,94 +237,73 @@ def _norm(text):
     return "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c)).strip()
 
 
-def _is_checked(cell_html):
-    return bool(re.search(r"<input\b[^>]*\bchecked\b", cell_html, re.I))
+def _bool(v):
+    return (v or "").strip().lower() == "true"
 
 
-def mgm_diag(page):
-    """MGM sayfasının neden okunamadığını anlamak için özet bilgi."""
-    title = re.search(r"<title[^>]*>(.*?)</title>", page, re.S | re.I)
-    visible = re.sub(r"\s+", " ", _clean_html_cell(page))
-    m = re.search(r"d\wyarbak", page, re.I)
-    around = ""
-    if m:
-        around = re.sub(r"\s+", " ", page[max(0, m.start() - 350): m.start() + 450])
-    return {
-        "bayt": len(page.encode("utf-8", errors="replace")),
-        "baslik": re.sub(r"\s+", " ", title.group(1)).strip() if title else "(başlık yok)",
-        "tr": len(re.findall(r"<tr\b", page, re.I)),
-        "td": len(re.findall(r"<td\b", page, re.I)),
-        "diyarbakir_geciyor": bool(m),
-        "gorunen_metin": visible[:260],
-        "ham_parca": around,
-    }
+def _parse_mgm_period(text):
+    """'202612110330-202612112400' (UTC) -> (başlangıç, bitiş). 2400 = ertesi gün 00:00."""
+    m = re.fullmatch(r"\s*(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})\s*-\s*(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})\s*", text or "")
+    if not m:
+        return None, None
+    g = [int(x) for x in m.groups()]
+    start = datetime.datetime(g[0], g[1], g[2], tzinfo=UTC) + datetime.timedelta(hours=g[3], minutes=g[4])
+    end = datetime.datetime(g[5], g[6], g[7], tzinfo=UTC) + datetime.timedelta(hours=g[8], minutes=g[9])
+    return start, end
 
 
-def mgm_diag_short(page):
-    d = mgm_diag(page)
-    return (f"{d['bayt']} bayt, başlık: {d['baslik'][:60]}, <tr>: {d['tr']}, <td>: {d['td']}, "
-            f"Diyarbakır metni var mı: {'evet' if d['diyarbakir_geciyor'] else 'hayır'}, "
-            f"görünen metin: {d['gorunen_metin'][:120]}")
+def _parse_mgm_issue(text):
+    m = re.fullmatch(r"\s*(\d{2})/(\d{2})/(\d{4})\s+(\d{2}):(\d{2})\s*", text or "")
+    if not m:
+        return None
+    return datetime.datetime(int(m[3]), int(m[2]), int(m[1]), int(m[4]), int(m[5]), tzinfo=UTC)
 
 
 def get_mgm_warnings():
-    """MGM Meydan Uyarı listesi. Dönen: (Diyarbakır ihbarları, okunan toplam ihbar satırı sayısı).
-    Sütunlar SAĞDAN sayılır: Meydan | Uyarı Zamanı | Geçerlilik | Uyarı No | Hadise | İptal | Güncelleme."""
-    page = http_get(MGM_WARNING_URL, timeout=10)
-    out, total = [], 0
-    for row in re.split(r"<tr\b[^>]*>", page, flags=re.I)[1:]:
-        cells = re.split(r"<t[dh]\b[^>]*>", row, flags=re.I)[1:]
-        cells = [re.sub(r"</t[dh]>.*$", "", c, flags=re.S | re.I) for c in cells]
-        if len(cells) < 7:
-            continue
-        vals = [_clean_html_cell(c) for c in cells]
-        zaman, peryot = vals[-6], vals[-5]
-        if not (re.fullmatch(r"\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}", zaman)
-                and re.fullmatch(r"\d{6}\s*-\s*\d{6}", peryot)):
-            continue                                    # başlık ya da ihbar olmayan satır
-        total += 1
-        if _norm(vals[-7]) != _norm(TARGET_AIRPORT):
-            continue
-        link = re.search(r"""href=["']([^"']*FrmUyariTek\.aspx\?id=(\d+)[^"']*)["']""", row, re.I)
-        url = urllib.parse.urljoin(MGM_WARNING_URL, html_lib.unescape(link.group(1))) if link else None
-        iptal, guncelleme = _is_checked(cells[-2]), _is_checked(cells[-1])
-        uid = link.group(2) if link else f"{vals[-7]}|{vals[-4]}|{zaman}"
-        out.append({
-            "key": f"{uid}|{'I' if iptal else '-'}|{'G' if guncelleme else '-'}",
-            "url": url, "zaman": zaman, "peryot": re.sub(r"\s+", "", peryot), "uyari_no": vals[-4],
-            "hadise": vals[-3], "iptal": iptal, "guncelleme": guncelleme,
-        })
-    if total == 0:
-        raise RuntimeError("ihbar tablosu okunamadı | " + mgm_diag_short(page))
-    return out, total
-
-
-def get_mgm_detail(url):
-    """Detay sayfasındaki 'Açıklama' metnini döndürür (bulunamazsa None)."""
+    """MGM Meydan Uyarı XML'ini okur. Dönen: (izlenen meydanlara ait ihbarlar, XML'deki toplam ihbar sayısı)."""
+    xml = http_get(MGM_XML_URL, timeout=15).lstrip("\ufeff")
+    xml = re.sub(r"^\s*<\?xml[^>]*\?>", "", xml)
     try:
-        txt = _clean_html_cell(http_get(url, timeout=10))
-    except Exception as e:
-        print("MGM detay hatası:", e)
-        return None
-    m = re.search(r"Açıklama\s*(.*?)\s*Hazırlayan", txt, re.S)
-    return m.group(1).strip() if m and m.group(1).strip() else None
+        root = ET.fromstring(xml)
+    except ET.ParseError as e:
+        raise RuntimeError(f"XML okunamadı: {e}")
+    items = root.findall("Uyari")
+    if not items:
+        raise RuntimeError("XML'de hiç ihbar bulunamadı")
+    codes = {c.upper() for c in MGM_STATIONS}
+    target = _norm(TARGET_AIRPORT)
+    out = []
+    for u in items:
+        t = lambda tag: (u.findtext(tag) or "").strip()
+        ust, alt = t("UstMeydan"), t("AltMeydan")
+        ust_ind, alt_ind = t("UstMeydanIndikator").upper(), t("AltMeydanIndikator").upper()
+        own = alt_ind in codes or (not alt_ind and _norm(alt) == target)          # ihbar bu meydanın kendisi için
+        linked = ust_ind in codes or (not ust_ind and bool(ust) and _norm(ust) == target)   # bu meydana bağlı meydan için
+        if not (own or (MGM_INCLUDE_LINKED and linked)):
+            continue
+        start, end = _parse_mgm_period(t("GecerlilikPeriyodu"))
+        uid = t("Id")
+        iptal, guncelleme = _bool(t("Iptal")), _bool(t("Guncelleme"))
+        out.append({
+            "key": f"{uid}|{'I' if iptal else '-'}|{'G' if guncelleme else '-'}|{t('GuncellemeZamani')}",
+            "id": uid,
+            "url": urllib.parse.urljoin(MGM_WARNING_URL, f"FrmUyariTek.aspx?id={uid}") if uid else None,
+            "meydan": alt or ust, "kod": alt_ind or ust_ind,
+            "bagli": ust if alt else "", "bagli_kod": ust_ind if alt else "",
+            "yayin": _parse_mgm_issue(t("IhbarZamani")), "yayin_ham": t("IhbarZamani"),
+            "start": start, "end": end, "periyot_ham": t("GecerlilikPeriyodu"),
+            "no": t("IhbarNo"), "hadise": t("MeteorolojikHadise"),
+            "gozlem": _bool(t("Gozlem")), "tahmin": _bool(t("Tahmin")),
+            "aciklama": re.sub(r"\s+", " ", t("Aciklama")), "hazirlayan": t("Hazirlayan"),
+            "iptal": iptal, "guncelleme": guncelleme,
+        })
+    return out, len(items)
 
 
-def _mgm_times_tr(w, now):
-    """Yayın ve geçerlilik zamanlarını TSİ'ye çevirir. Dönen: (yayın metni, geçerlilik metni, bitiş UTC)."""
-    yayin = w["zaman"]
-    m = re.fullmatch(r"(\d{2})/(\d{2})/(\d{4})\s+(\d{2}):(\d{2})", w["zaman"])
-    if m:
-        dt = datetime.datetime(int(m[3]), int(m[2]), int(m[1]), int(m[4]), int(m[5]), tzinfo=UTC)
-        yayin = tr_str(dt)
-    gecerlilik, end = w["peryot"], None
-    m = re.fullmatch(r"(\d{2})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})", w["peryot"])
-    if m:
-        st_ = abs_time((int(m[1]), int(m[2]), int(m[3])), now)
-        end = abs_time((int(m[4]), int(m[5]), int(m[6])), now)
-        gecerlilik = f"{tr_str(st_)} – {tr_str(end)}"
-    return yayin, gecerlilik, end
-
+def mgm_period_text(w):
+    if w["start"] and w["end"]:
+        return f"{tr_str(w['start'])} – {tr_str(w['end'])}"
+    return w["periyot_ham"] or "belirtilmemiş"
 
 # ----------------------------------------------------------------- ayrıştırma
 def vis_from_tokens(tokens):
@@ -661,7 +644,7 @@ def handle_active_feed(st, metar, vis, taf):
 
 
 def handle_mgm_ihbar(st):
-    """Diyarbakır meydanına yeni ihbar / güncelleme / iptal gelince FEED_TOPIC'e tek seferlik bildirir."""
+    """İzlenen meydanlara yeni ihbar / güncelleme / iptal gelince FEED_TOPIC'e tek seferlik bildirir."""
     if not FEED_TOPIC:
         return
     if time.time() - st.get("mgm_last", 0) < MGM_CHECK_SECONDS:
@@ -669,44 +652,43 @@ def handle_mgm_ihbar(st):
     st["mgm_last"] = int(time.time())
     try:
         warnings, total = get_mgm_warnings()
-        if total == 0:
-            raise RuntimeError("ihbar tablosu okunamadı (erişim engelli ya da sayfa yapısı değişmiş olabilir)")
         st["mgm_fail"] = 0
-        print(f"MGM ihbar sayfası okundu: toplam {total} satır, Diyarbakır: {len(warnings)}")
+        print(f"MGM ihbar verisi okundu: toplam {total} ihbar, izlenen meydanlar: {len(warnings)}")
     except Exception as e:
         st["mgm_fail"] = st.get("mgm_fail", 0) + 1
         print("MGM meydan uyarı kontrol hatası:", e, "| art arda:", st["mgm_fail"])
         if ADMIN_TOPIC and st["mgm_fail"] == MGM_FAIL_ALERT:
-            notify(ADMIN_TOPIC, "⚠️ MGM ihbar sayfası okunamıyor",
+            notify(ADMIN_TOPIC, "⚠️ MGM ihbar verisi okunamıyor",
                    f"Art arda {MGM_FAIL_ALERT} kez okunamadı: {e}", 3, [])
         return
 
     seen = st.get("mgm_seen", [])
     now = utcnow()
-    fresh = []
-    for w in warnings:
-        if w["key"] in seen:
-            continue
-        _, _, end = _mgm_times_tr(w, now)
-        if end is not None and end < now - datetime.timedelta(hours=1):
-            continue                                    # süresi çoktan bitmiş eski kayıt
-        fresh.append(w)
+    fresh = [w for w in warnings
+             if w["key"] not in seen
+             and not (w["end"] is not None and w["end"] < now - datetime.timedelta(hours=1))]   # süresi çoktan bitmiş eski kayıtlar
 
     for w in fresh:
-        yayin, gecerlilik, _ = _mgm_times_tr(w, now)
         tag = "İPTAL" if w["iptal"] else "GÜNCELLEME" if w["guncelleme"] else "YENİ"
-        detail = get_mgm_detail(w["url"]) if w["url"] else None
         hadise = w["hadise"] or "Belirtilmemiş"
-        lines = [f"Diyarbakır meydanına meteorolojik ihbar ({tag}).",
-                 f"Hadise: {hadise}",
-                 f"Geçerlilik (TSİ): {gecerlilik}",
-                 f"Yayın (TSİ): {yayin}",
-                 f"Uyarı No: {w['uyari_no']}"]
-        lines.append(f"Açıklama: {detail}" if detail else "Açıklama okunamadı; ayrıntı için bildirime dokunun.")
+        tur = ", ".join(x for x, f in (("Gözlem", w["gozlem"]), ("Tahmin", w["tahmin"])) if f)
+        lines = [f"Meteorolojik ihbar ({tag})",
+                 f"Meydan: {w['meydan']}" + (f" ({w['kod']})" if w["kod"] else "")]
+        if w["bagli"]:
+            lines.append(f"Bağlı olduğu meydan: {w['bagli']}" + (f" ({w['bagli_kod']})" if w["bagli_kod"] else ""))
+        lines += [f"Hadise: {hadise}"]
+        if tur:
+            lines.append(f"Tür: {tur}")
+        lines += [f"Geçerlilik (TSİ): {mgm_period_text(w)}",
+                  f"Yayın (TSİ): {tr_str(w['yayin']) if w['yayin'] else w['yayin_ham']}",
+                  f"Uyarı No: {w['no']}",
+                  f"Açıklama: {w['aciklama'] or 'belirtilmemiş'}"]
+        if w["hazirlayan"]:
+            lines.append(f"Hazırlayan: {w['hazirlayan']}")
         mgm_mark = f"Kayıt: {w['key']}"
         lines += ["", mgm_mark]
         if not already_sent(FEED_TOPIC, mgm_mark, window=6 * 3600):
-            notify(FEED_TOPIC, f"🚨 DİYARBAKIR MGM İHBAR ({tag}): {hadise}", "\n".join(lines), 4, [], click=w["url"])
+            notify(FEED_TOPIC, f"🚨 {w['meydan']} MGM İHBAR ({tag}): {hadise}", "\n".join(lines), 4, [], click=w["url"])
     if fresh:
         st["mgm_seen"] = (seen + [w["key"] for w in fresh])[-80:]
 
@@ -731,101 +713,28 @@ def heartbeat(st, metar, vis):
 
 
 def run_mgm_diagnostic():
+    """TEST=3: MGM ihbar verisini okur, sonucu yönetici konusuna yazar."""
     topic = ADMIN_TOPIC or ALARM_TOPIC
-    try:
-        page = http_get(MGM_WARNING_URL, timeout=15)
-    except Exception as e:
-        notify(topic, "🔎 MGM teşhis: sayfaya ULAŞILAMADI", f"Hata: {e}", 3, [])
-        print("MGM sayfasına ulaşılamadı:", e)
-        return
-    d = mgm_diag(page)
     try:
         warnings, total = get_mgm_warnings()
-        sonuc = f"OKUNDU: toplam {total} ihbar satırı, Diyarbakır: {len(warnings)}"
-        for w in warnings[:3]:
-            sonuc += f"\n • No {w['uyari_no']} | {w['hadise']} | {w['peryot']} | iptal={w['iptal']} güncelleme={w['guncelleme']}"
-        baslik = "🔎 MGM teşhis: OKUNDU ✅"
     except Exception as e:
-        sonuc, baslik = f"OKUNAMADI: {e}", "🔎 MGM teşhis: OKUNAMADI ❌"
-    msg = (f"{sonuc}\n\nSayfa: {d['bayt']} bayt\nBaşlık: {d['baslik']}\n<tr>: {d['tr']}  <td>: {d['td']}\n"
-           f"'Diyarbakır' metni var mı: {'evet' if d['diyarbakir_geciyor'] else 'hayır'}\n\n"
-           f"Görünen metin:\n{d['gorunen_metin']}\n\nHam parça (Diyarbakır çevresi):\n{d['ham_parca'] or '-'}")
-    notify(topic, baslik, msg, 3, [])
-    print(baslik)
-
-
-MGM_XML_URL = "https://hezarfen.mgm.gov.tr/UyariMeydan/xmlGetir.ashx?dosya=MeydanUyariSistemi.xml"
-MGM_JS_URL = "https://hezarfen.mgm.gov.tr/UyariMeydan/MydnUyrJs.js?v=1.0"
-
-
-def run_mgm_xml_discovery():
-    """MGM ihbar verisinin XML yapısını (alan adlarını) yönetici konusuna yazar."""
-    topic = ADMIN_TOPIC or ALARM_TOPIC
-    try:
-        xml = http_get(MGM_XML_URL, timeout=15)
-    except Exception as e:
-        notify(topic, "🔎 MGM XML: ulaşılamadı", f"Hata: {e}", 3, [])
+        notify(topic, "🔎 MGM teşhis: OKUNAMADI ❌", f"Hata: {e}", 3, [])
+        print("MGM okunamadı:", e)
         return
-    counts = {}
-    for t in re.findall(r"<([A-Za-z_][\w\-.:]*)[\s>/]", xml):
-        counts[t] = counts.get(t, 0) + 1
-    tags = ", ".join(f"{k}:{v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])[:25])
-    head = re.sub(r"\s+", " ", xml[:900])
-    m = re.search(r"d\wyarbak", xml, re.I)
-    around = re.sub(r"\s+", " ", xml[max(0, m.start() - 800): m.start() + 800]) if m else "(Diyarbakır geçmiyor)"
-    notify(topic, "🔎 MGM XML 1/2: veri",
-           f"{len(xml.encode('utf-8', errors='replace'))} bayt\nEtiketler: {tags}\n\nBaşlangıç:\n{head}\n\nDiyarbakır çevresi:\n{around}", 3, [])
-    try:
-        js = http_get(MGM_JS_URL, timeout=15)
-    except Exception as e:
-        notify(topic, "🔎 MGM XML 2/2: betik alınamadı", f"Hata: {e}", 3, [])
-        return
-    parts = []
-    for key, size in (("dosyaAdi =", 220), ("kokNode", 220), ("MydnUyrJs.teklhbar = function", 2400)):
-        i = js.find(key)
-        parts.append(f"[{key}]\n" + (re.sub(r"\s+", " ", js[max(0, i - 60): i + size]) if i >= 0 else "(yok)"))
-    notify(topic, "🔎 MGM XML 2/2: betik", "\n\n".join(parts), 3, [])
-    print("MGM XML keşif mesajları gönderildi.")
-
-
-def run_mgm_discovery():
-    """Tablonun JavaScript ile nereden yüklendiğini bulur ve sonucu yönetici konusuna yazar."""
-    topic = ADMIN_TOPIC or ALARM_TOPIC
-    try:
-        page = http_get(MGM_WARNING_URL, timeout=15)
-    except Exception as e:
-        notify(topic, "🔎 MGM keşif: sayfaya ulaşılamadı", f"Hata: {e}", 3, [])
-        return
-    m = re.search(r"getirDosya", page)
-    inline = re.sub(r"\s+", " ", page[max(0, m.start() - 250): m.start() + 700]) if m else "(getirDosya çağrısı yok)"
-    srcs = re.findall(r"""<script[^>]+src=["']([^"']+)["']""", page, re.I)
-    notify(topic, "🔎 MGM keşif 1/2: sayfa",
-           "Sayfadaki betikler:\n" + "\n".join(f"- {x}" for x in srcs[:15]) +
-           "\n\nSatır içi çağrı:\n" + inline, 3, [])
-    cand = [u for u in srcs if re.search(r"uyr|mydn|meydan", u, re.I)] or srcs
-    parts = []
-    for u in cand[:3]:
-        full = urllib.parse.urljoin(MGM_WARNING_URL, html_lib.unescape(u))
-        try:
-            js = http_get(full, timeout=15)
-        except Exception as e:
-            parts.append(f"{full}\nHATA: {e}")
-            continue
-        i = js.find("getirDosya")
-        snippet = re.sub(r"\s+", " ", js[max(0, i - 100): i + 1300]) if i >= 0 else f"(getirDosya yok, {len(js)} bayt)"
-        urls = sorted(set(re.findall(r"""["']([^"'\s]*\.(?:aspx|ashx|asmx|json|txt|xml|html?|php|svc)[^"'\s]*)["']""", js, re.I)))[:12]
-        parts.append(f"{full} ({len(js)} bayt)\nAdres adayları: {urls}\n{snippet}")
-    notify(topic, "🔎 MGM keşif 2/2: betik", "\n\n".join(parts) or "İlgili betik bulunamadı.", 3, [])
-    print("MGM keşif mesajları gönderildi.")
+    now = utcnow()
+    lines = [f"XML okundu ✅ Toplam {total} ihbar, izlenen meydanlar ({', '.join(MGM_STATIONS)}"
+             f"{' + bağlılar' if MGM_INCLUDE_LINKED else ''}): {len(warnings)}"]
+    if not warnings:
+        lines.append("Şu an bu meydanlar için kayıtlı ihbar yok. Veri doğru okunuyor, yeni ihbar gelince bildirilecek.")
+    for w in warnings[:5]:
+        durum = "İPTAL" if w["iptal"] else "GÜNCELLEME" if w["guncelleme"] else "yeni/geçerli"
+        gecmis = " (süresi dolmuş: bildirilmez)" if w["end"] and w["end"] < now - datetime.timedelta(hours=1) else ""
+        lines.append(f"• {w['meydan']} ({w['kod']}) No {w['no']} | {w['hadise']} | {mgm_period_text(w)} | {durum}{gecmis}")
+    notify(topic, "🔎 MGM teşhis: OKUNDU ✅", "\n".join(lines), 3, [])
+    print("MGM teşhis gönderildi:", len(warnings), "ihbar")
 
 
 def run_tests(mode):
-    if mode == "5":
-        run_mgm_xml_discovery()
-        return
-    if mode == "4":
-        run_mgm_discovery()
-        return
     if mode == "3":
         run_mgm_diagnostic()
         return
@@ -856,7 +765,7 @@ def run_tests(mode):
 
 def main():
     mode = os.environ.get("TEST", "").strip()
-    if mode in ("1", "2", "3", "4", "5"):
+    if mode in ("1", "2", "3"):
         run_tests(mode)
         return
 
