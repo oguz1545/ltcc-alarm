@@ -421,8 +421,8 @@ def taf_items(taf, now, top=TOP):
         if g["start"] is None:
             continue
         start = abs_time(g["start"], now)
-        if g["type"] in ("TEMPO", "PROB"):
-            end = abs_time(g["end"], now) if g["end"] else None
+        if g["type"] in ("TEMPO", "PROB", "BECMG") and g["end"]:
+            end = abs_time(g["end"], now)
         else:
             nxt = [c for c in changes if c > start]
             end = nxt[0] if nxt else taf_end
