@@ -13,11 +13,11 @@
   ]
  },
  "alarm": {
-  "acked": true,
-  "alert_prev": 3000,
-  "alert_start": 1796998100,
+  "acked": false,
+  "alert_prev": 2000,
+  "alert_start": 1796999177,
   "fail": 0,
-  "feed_obs": "111405Z",
+  "feed_obs": "111420Z",
   "feed_taf": "LTCC 111040Z 1112/1212",
   "hb_done": [
    "2026-12-09-5",
@@ -28,10 +28,10 @@
    "2026-12-11-14"
   ],
   "hourly_ok": "2026-12-11-16",
-  "last_obs": "111405Z",
-  "last_sent": 1796998100,
-  "last_vis": 2000,
-  "level": 2,
+  "last_obs": "111420Z",
+  "last_sent": 1796999177,
+  "last_vis": 3000,
+  "level": 1,
   "mgm_fail": 0,
   "mgm_last": 1796999123,
   "mgm_seen": [
