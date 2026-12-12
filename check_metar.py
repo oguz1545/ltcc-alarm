@@ -17,7 +17,7 @@ TARGET_AIRPORT = "DİYARBAKIR"
 MGM_WARNING_URL = "https://hezarfen.mgm.gov.tr/UyariMeydan/Default.aspx"
 MGM_XML_URL = "https://hezarfen.mgm.gov.tr/UyariMeydan/xmlGetir.ashx?dosya=MeydanUyariSistemi.xml"  # sayfanın tabloyu çektiği gerçek veri kaynağı
 MGM_STATIONS = ("LTCC",)           # Hangi meydanların ihbarları izlenir (ICAO kodu)
-MGM_INCLUDE_LINKED = True          # True: LTCC'ye bağlı meydanların (örn. Şanlıurfa/GAP) ihbarları da gelir; False: sadece LTCC
+MGM_INCLUDE_LINKED = False          # True: LTCC'ye bağlı meydanların (örn. Şanlıurfa/GAP) ihbarları da gelir; False: sadece LTCC
 LEVELS = (3000, 2000, 1000)        # Eşikler (metre). Eşiğin kendisi de DAHİLDİR (3000 m = alarm).
 REPEAT_MIN_SECONDS = 270           # Onaylanmayan alarm bildirimi ~5 dk'da bir tekrar edilir
 HEARTBEAT_HOURS_UTC = (5, 14)      # Yönetici konusuna günde 2 kez "çalışıyor" (TSİ 08:00 ve 17:00)
