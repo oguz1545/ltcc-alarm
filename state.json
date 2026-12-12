@@ -13,7 +13,7 @@
   ]
  },
  "alarm": {
-  "acked": false,
+  "acked": true,
   "alert_prev": 2500,
   "alert_start": 1797114377,
   "fail": 0,
