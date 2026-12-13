@@ -13,11 +13,11 @@
   ]
  },
  "alarm": {
-  "acked": true,
-  "alert_prev": 300,
-  "alert_start": 1797148096,
+  "acked": false,
+  "alert_prev": 2000,
+  "alert_start": 1797150376,
   "fail": 0,
-  "feed_obs": "130801Z",
+  "feed_obs": "130820Z",
   "feed_taf": "LTCC 130725Z 1307/1406",
   "hb_done": [
    "2026-12-10-14",
@@ -28,10 +28,10 @@
    "2026-12-13-5"
   ],
   "hourly_ok": "2026-12-12-21",
-  "last_obs": "130801Z",
-  "last_sent": 1797148096,
-  "last_vis": 2000,
-  "level": 2,
+  "last_obs": "130820Z",
+  "last_sent": 1797150376,
+  "last_vis": 2400,
+  "level": 1,
   "mgm_fail": 0,
   "mgm_last": 1797150324,
   "mgm_seen": [
@@ -80,6 +80,6 @@
    "BECMG||1307/1309|2000"
   ],
   "wake_kind": "up",
-  "wake_pending": false
+  "wake_pending": true
  }
 }
