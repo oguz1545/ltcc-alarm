@@ -18,7 +18,7 @@
   "alert_start": 1797152125,
   "fail": 0,
   "feed_obs": "131650Z",
-  "feed_taf": "LTCC 131040Z 1312/1412",
+  "feed_taf": "LTCC 131640Z 1318/1418",
   "hb_done": [
    "2026-12-11-5",
    "2026-12-11-14",
@@ -80,7 +80,8 @@
    "BECMG||1307/1309|2000",
    "BECMG||1316/1319|2000",
    "TEMPO|PROB40|1322/1402|400",
-   "TEMPO|PROB40|1402/1406|300"
+   "TEMPO|PROB40|1402/1406|300",
+   "TEMPO||1318/1322|2000"
   ],
   "wake_kind": "recovered",
   "wake_pending": false
