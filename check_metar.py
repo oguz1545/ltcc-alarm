@@ -17,8 +17,10 @@ TARGET_AIRPORT = "DİYARBAKIR"
 MGM_WARNING_URL = "https://hezarfen.mgm.gov.tr/UyariMeydan/Default.aspx"
 MGM_XML_URL = "https://hezarfen.mgm.gov.tr/UyariMeydan/xmlGetir.ashx?dosya=MeydanUyariSistemi.xml"  # sayfanın tabloyu çektiği gerçek veri kaynağı
 MGM_STATIONS = ("LTCC",)           # Hangi meydanların ihbarları izlenir (ICAO kodu)
-MGM_INCLUDE_LINKED = False          # True: LTCC'ye bağlı meydanların (örn. Şanlıurfa/GAP) ihbarları da gelir; False: sadece LTCC
-LEVELS = (3000, 2000, 1000)        # Eşikler (metre). Eşiğin kendisi de DAHİLDİR (3000 m = alarm).
+MGM_INCLUDE_LINKED = False         # True: LTCC'ye bağlı meydanların (örn. Şanlıurfa/GAP) ihbarları da gelir; False: sadece LTCC
+LEVELS = (3000, 2000, 800, 500)    # UYANDIRMA eşikleri (metre). Eşiğin kendisi de DAHİLDİR (3000 m = alarm). Eşik geçişi (aşağı VEYA yukarı) = uyandırma
+MAX_REPEATS = 3                    # Onaylanmayan uyandırma bildiriminin EN FAZLA kaç kez tekrarlanacağı (ilk bildirim hariç)
+ALIVE_EVERY_HOURS = 2              # "Alarm sistemi aktif" mesajı kaç saatte bir gelsin (TSİ çift saatler: 00, 02, 04 ...)
 REPEAT_MIN_SECONDS = 270           # Onaylanmayan alarm bildirimi ~5 dk'da bir tekrar edilir
 HEARTBEAT_HOURS_UTC = (5, 14)      # Yönetici konusuna günde 2 kez "çalışıyor" (TSİ 08:00 ve 17:00)
 FAIL_ALERT_COUNT = 10              # Veri art arda bu kadar kez alınamazsa yöneticiye yüksek öncelikli uyarı
@@ -421,8 +423,8 @@ def taf_items(taf, now, top=TOP):
         if g["start"] is None:
             continue
         start = abs_time(g["start"], now)
-        if g["type"] in ("TEMPO", "PROB", "BECMG") and g["end"]:
-            end = abs_time(g["end"], now)
+        if g["type"] in ("TEMPO", "PROB"):
+            end = abs_time(g["end"], now) if g["end"] else None
         else:
             nxt = [c for c in changes if c > start]
             end = nxt[0] if nxt else taf_end
@@ -463,8 +465,8 @@ def level_of(vis):
 
 
 ARROW = {"down": "🔴⬇️", "up": "🟢⬆️", "same": "⚪➡️", "none": "⚠️"}
-WORD = {"down": "GÖRÜŞ DÜŞTÜ", "up": "GÖRÜŞ YÜKSELDİ", "same": "GÖRÜŞ DEĞİŞMEDİ",
-        "none": "GÖRÜŞ EŞİK ALTINDA"}
+# MAKRO ANAHTAR KELİMELERİ: bu ifadeler SADECE uyandırma gerektiren olaylarda bildirim başlığında geçer.
+WAKE_WORD = {"down": "GÖRÜŞ DÜŞTÜ", "up": "GÖRÜŞ YÜKSELDİ", "recovered": "GÖRÜŞ DÜZELDİ"}
 
 
 def dir_of(vis, prev):
@@ -479,6 +481,17 @@ def band_line(vis):
         return None
     nxt = f"sonraki eşik: {LEVELS[lvl]} m" if lvl < len(LEVELS) else "son eşik"
     return f"EŞİK: {LEVELS[lvl - 1]} m ve altı • {nxt}"
+
+
+def crossed_levels(prev, vis):
+    """Önceki ve şimdiki görüş arasında geçilen eşikler (eşiğin kendisi 'altında' sayılır)."""
+    if prev is None:
+        return []
+    if vis < prev:
+        return [t for t in LEVELS if vis <= t < prev]
+    if vis > prev:
+        return [t for t in LEVELS if prev <= t < vis]
+    return []
 
 
 def build_body(vis, prev, metar, taf, now, extra=None):
@@ -497,31 +510,45 @@ def build_body(vis, prev, metar, taf, now, extra=None):
     return "\n".join(lines)
 
 
-def send_alert(vis, prev, metar, taf, repeat=False, topic=None, title_prefix=""):
+def send_wake(kind, vis, prev, metar, taf, repeat=False, topic=None, title_prefix=""):
+    """UYANDIRMA bildirimi: kind = 'down' (aşağı eşik geçişi), 'up' (yukarı eşik geçişi, hâlâ 3000 m altı)
+    ya da 'recovered' (3000 m üstüne çıktı). Başlıktaki anahtar kelime makroyu tetikler."""
     now = utcnow()
-    d = dir_of(vis, prev)
-    title = f"{title_prefix}{ARROW[d]} {STATION} {WORD[d]}: {vis} m"
-    body = build_body(vis, prev, metar, taf, now)
+    word = WAKE_WORD[kind]
+    arrow = ARROW["down" if kind == "down" else "up"]
+    title = f"{title_prefix}{arrow} {STATION} {word}: {vis} m"
+    crossed = crossed_levels(prev, vis)
+    if kind == "recovered":
+        extra = (f"Görüş {TOP} m'nin üstüne çıktı. Bundan sonra {TOP} m üstündeki küçük değişiklikler "
+                 f"bildirilmez; tekrar {TOP} m ve altına inerse haber verilir.")
+    elif crossed:
+        yon = "Aşağı" if kind == "down" else "Yukarı"
+        extra = f"{yon} yönlü eşik geçişi: " + ", ".join(f"{t} m" for t in crossed)
+    else:
+        extra = None
+    body = build_body(vis, prev, metar, taf, now, extra=extra)
     if repeat:
         title = f"⚠️ GÖRMEMİŞ OLABİLİRSİNİZ — {title}"
         body = "Bu uyarı henüz onaylanmadı. Tamam👍 butonuna basılınca tekrarlar durur.\n\n" + body
     notify(topic or ALARM_TOPIC, title, body, 5, [], [ACK_BTN()])
 
 
-def send_recovery(vis, prev, metar, taf, topic=None, title_prefix=""):
+def send_update(vis, prev, metar, taf, topic=None, title_prefix=""):
+    """Eşik geçişi OLMAYAN, 3000 m altındaki yeni rapor: sadece bilgi. Anahtar kelime YOK, uyandırmaz."""
     now = utcnow()
-    extra = (f"Görüş {TOP} m'nin üstüne çıktı. Bundan sonra {TOP} m üstündeki yükselişler "
-             f"bildirilmez; tekrar {TOP} m ve altına inerse haber verilir.")
-    body = build_body(vis, prev, metar, taf, now, extra=extra)
-    notify(topic or ALARM_TOPIC, f"{title_prefix}{ARROW['up']} {STATION} GÖRÜŞ DÜZELDİ: {vis} m",
-           body, 4, [])
+    d = dir_of(vis, prev)
+    word = {"down": "azaldı", "up": "arttı", "same": "aynı", "none": "güncel"}[d]
+    title = f"{title_prefix}{ARROW[d]} {STATION} görüş güncellemesi: {vis} m ({word})"
+    body = build_body(vis, prev, metar, taf, now, extra="Eşik geçişi yok: sadece bilgi.")
+    notify(topic or ALARM_TOPIC, title, body, 4, [])
 
 
 # ----------------------------------------------------------------- durum dosyası
 def default_state():
     return {"level": 0, "acked": False, "alert_start": 0, "last_sent": 0, "alert_prev": None,
             "last_obs": "", "last_vis": None, "taf_keys": [], "hb_done": [], "fail": 0,
-            "feed_obs": "", "feed_taf": "", "mgm_seen": [], "hourly_ok": "", "mgm_last": 0, "mgm_fail": 0}
+            "feed_obs": "", "feed_taf": "", "mgm_seen": [], "hourly_ok": "", "mgm_last": 0, "mgm_fail": 0,
+            "repeats": 0, "wake_pending": False, "wake_kind": ""}
 
 
 def load_all():
@@ -539,7 +566,29 @@ def save_all(data):
 
 
 # ----------------------------------------------------------------- ana mantık
+def maybe_send_alive(st, vis):
+    """Eşiğin üstündeyken, her ALIVE_EVERY_HOURS saatte bir 'alarm sistemi aktif' mesajı."""
+    now = utcnow()
+    local = now + TR_OFFSET
+    slot = f"{local.strftime('%Y-%m-%d')}-{local.hour // ALIVE_EVERY_HOURS * ALIVE_EVERY_HOURS:02d}"
+    latest_st = {**default_state(), **load_all().get(STATE_KEY, {})}
+    if st.get("hourly_ok") == slot or latest_st.get("hourly_ok") == slot:
+        return
+    st["hourly_ok"] = slot
+    all_data = load_all()                                # önce kaydet: iki çalışma üst üste binse çift mesaj çıkmasın
+    all_data[STATE_KEY] = st
+    save_all(all_data)
+    alive_topic = {"alarm": ALARM_TOPIC, "admin": ADMIN_TOPIC}.get(HOURLY_ALIVE_TO, "")
+    alive_mark = f"Kontrol saati: {slot}"
+    if not already_sent(alive_topic, alive_mark, window=3 * 3600):
+        notify(alive_topic, f"🛡️ {STATION} Alarm Sistemi Aktif",
+               f"Alarm sistemi aktif. Şu anki görüş: {vis} m; {TOP} m ve altına düşerse bilgi verilecek.\n{alive_mark}",
+               2, [])
+
+
 def handle_metar(st, metar, vis, taf):
+    """Mantık: görüş eşik bantları arasında YER DEĞİŞTİRİRSE (aşağı ya da yukarı) UYANDIRMA bildirimi,
+    aynı bant içindeki 3000 m altı raporlar sadece BİLGİ, 3000 m üstü raporlar sessiz."""
     now = utcnow()
     obs = metar.split()[1]
     if st["last_obs"]:
@@ -548,45 +597,37 @@ def handle_metar(st, metar, vis, taf):
             print("Eski/bayat rapor yoksayıldı:", obs, "(son işlenen:", st["last_obs"], ")")
             return
     new_report = obs != st["last_obs"]
-    lvl, old, prev = level_of(vis), st["level"], st["last_vis"]
+    prev = st["last_vis"]
+    lvl = level_of(vis)
+    old = level_of(prev) if prev is not None else 0
     now_ts = int(time.time())
 
-    if lvl == 0:
-        if old > 0 and new_report:
-            if not already_sent(ALARM_TOPIC, metar, title_has="DÜZELDİ"):
-                send_recovery(vis, prev, metar, taf)
-        st.update(level=0, acked=False)
-        hour_slot = (now + TR_OFFSET).strftime("%Y-%m-%d-%H")
-        latest_st = {**default_state(), **load_all().get(STATE_KEY, {})}
-        if st.get("hourly_ok") != hour_slot and latest_st.get("hourly_ok") != hour_slot:
-            st["hourly_ok"] = hour_slot
-            st.update(last_obs=obs, last_vis=vis)
-            all_data = load_all()
-            all_data[STATE_KEY] = st
-            save_all(all_data)
-            alive_topic = {"alarm": ALARM_TOPIC, "admin": ADMIN_TOPIC}.get(HOURLY_ALIVE_TO, "")
-            alive_mark = f"Kontrol saati: {hour_slot}"
-            if not already_sent(alive_topic, alive_mark):
-                notify(
-                    alive_topic,
-                    f"🛡️ {STATION} Alarm Sistemi Aktif",
-                    f"Alarm sistemi aktif. Şu anki görüş: {vis} m; {TOP} m ve altına düşerse bilgi verilecek.\n{alive_mark}",
-                    2,
-                    [],
-                )
-    else:
-        if new_report:
+    if new_report:
+        kind = None
+        if lvl > old:
+            kind = "down"
+        elif lvl < old:
+            kind = "recovered" if lvl == 0 else "up"
+        if kind:                                          # UYANDIRMA olayı
             if not already_sent(ALARM_TOPIC, metar, title_not="GÖRMEMİŞ"):
-                send_alert(vis, prev, metar, taf)
-            st.update(acked=False, alert_start=now_ts, last_sent=now_ts, alert_prev=prev)
-        elif not st["acked"]:
-            if check_ack(st["alert_start"]):
-                st["acked"] = True
-            elif time.time() - st["last_sent"] >= REPEAT_MIN_SECONDS:
-                send_alert(vis, st["alert_prev"], metar, taf, repeat=True)
-                st["last_sent"] = int(time.time())
-        st["level"] = lvl
+                send_wake(kind, vis, prev, metar, taf)
+            st.update(acked=False, alert_start=now_ts, last_sent=now_ts, alert_prev=prev,
+                      repeats=0, wake_pending=True, wake_kind=kind)
+        elif lvl > 0:                                     # eşik altında ama bant aynı: sadece bilgi
+            if not already_sent(ALARM_TOPIC, metar, title_has="güncellemesi"):
+                send_update(vis, prev, metar, taf)
+            st["wake_pending"] = False
+    elif st["wake_pending"] and not st["acked"] and st["repeats"] < MAX_REPEATS:
+        if check_ack(st["alert_start"]):                  # biri Tamam👍'a bastı
+            st.update(acked=True, wake_pending=False)
+        elif time.time() - st["last_sent"] >= REPEAT_MIN_SECONDS:
+            send_wake(st["wake_kind"] or "down", vis, st["alert_prev"], metar, taf, repeat=True)
+            st.update(last_sent=int(time.time()), repeats=st["repeats"] + 1)
+
+    st["level"] = lvl
     st.update(last_obs=obs, last_vis=vis)
+    if lvl == 0:
+        maybe_send_alive(st, vis)
 
 
 def handle_taf(st, taf, cur_vis):
@@ -756,10 +797,12 @@ def run_tests(mode):
     taf = (f"{STATION} {tok(now - datetime.timedelta(hours=1))} {ts_(-1)}/{ts_(23)} 23006KT 9999 SCT040 "
            f"TEMPO {ts_(3)}/{ts_(7)} 2500 BR -RA PROB40 TEMPO {ts_(8)}/{ts_(11)} 1500 TSRA")
     P = "ÖRNEK • "
-    send_alert(2000, 3000, metar(2000, " BR"), taf, topic=topic, title_prefix=P)
-    send_alert(2500, 1500, metar(2500), taf, topic=topic, title_prefix=P)
-    send_alert(800, 800, metar(800, " FG"), taf, repeat=True, topic=topic, title_prefix=P)
-    send_recovery(3500, 2500, metar(3500), taf, topic=topic, title_prefix=P)
+    send_wake("down", 2800, 4000, metar(2800, " BR"), taf, topic=topic, title_prefix=P)      # 3000 m eşiği geçildi
+    send_update(1100, 1200, metar(1100, " BCFG"), taf, topic=topic, title_prefix=P)           # aynı bant: uyandırmaz
+    send_wake("down", 700, 1100, metar(700, " FG"), taf, topic=topic, title_prefix=P)         # 800 m eşiği geçildi
+    send_wake("up", 2100, 700, metar(2100), taf, topic=topic, title_prefix=P)                 # yukarı yönlü: 800 ve 2000 geçildi
+    send_wake("down", 700, 1100, metar(700, " FG"), taf, repeat=True, topic=topic, title_prefix=P)   # 'görmemiş olabilirsiniz' tekrarı
+    send_wake("recovered", 3500, 2100, metar(3500), taf, topic=topic, title_prefix=P)         # 3000 m üstüne çıktı
     print("Örnek bildirimler gönderildi:", topic == ADMIN_TOPIC and "yönetici konusu" or "alarm konusu")
 
 
