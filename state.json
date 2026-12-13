@@ -13,7 +13,7 @@
   ]
  },
  "alarm": {
-  "acked": false,
+  "acked": true,
   "alert_prev": 300,
   "alert_start": 1797148096,
   "fail": 0,
@@ -80,6 +80,6 @@
    "BECMG||1307/1309|2000"
   ],
   "wake_kind": "up",
-  "wake_pending": true
+  "wake_pending": false
  }
 }
