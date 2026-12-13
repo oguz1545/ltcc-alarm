@@ -13,11 +13,11 @@
   ]
  },
  "alarm": {
-  "acked": true,
-  "alert_prev": 600,
-  "alert_start": 1797139527,
+  "acked": false,
+  "alert_prev": 1200,
+  "alert_start": 1797141376,
   "fail": 0,
-  "feed_obs": "130520Z",
+  "feed_obs": "130550Z",
   "feed_taf": "LTCC 130440Z 1306/1406",
   "hb_done": [
    "2026-12-10-14",
@@ -28,9 +28,9 @@
    "2026-12-13-5"
   ],
   "hourly_ok": "2026-12-12-21",
-  "last_obs": "130520Z",
-  "last_sent": 1797139527,
-  "last_vis": 1200,
+  "last_obs": "130550Z",
+  "last_sent": 1797141376,
+  "last_vis": 2000,
   "level": 2,
   "mgm_fail": 0,
   "mgm_last": 1797141321,
