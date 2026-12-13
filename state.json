@@ -13,11 +13,11 @@
   ]
  },
  "alarm": {
-  "acked": true,
-  "alert_prev": 4000,
-  "alert_start": 1797184521,
+  "acked": false,
+  "alert_prev": 2200,
+  "alert_start": 1797189923,
   "fail": 0,
-  "feed_obs": "131903Z",
+  "feed_obs": "131920Z",
   "feed_taf": "LTCC 131640Z 1318/1418",
   "hb_done": [
    "2026-12-11-5",
@@ -28,18 +28,18 @@
    "2026-12-13-14"
   ],
   "hourly_ok": "2026-12-13-20",
-  "last_obs": "131903Z",
-  "last_sent": 1797184850,
-  "last_vis": 2200,
-  "level": 1,
+  "last_obs": "131920Z",
+  "last_sent": 1797189923,
+  "last_vis": 1800,
+  "level": 2,
   "mgm_fail": 0,
-  "mgm_last": 1797189630,
+  "mgm_last": 1797189922,
   "mgm_seen": [
    "90839|-|-|2026-12-10T18:22:47.793",
    "90838|-|-|2026-12-10T18:18:44.983",
    "90874|-|-|2026-12-12T01:43:17.013"
   ],
-  "repeats": 1,
+  "repeats": 0,
   "taf_keys": [
    "TEMPO|PROB40|1017/1020|1200",
    "TEMPO||1020/1024|1200",
@@ -84,6 +84,6 @@
    "TEMPO||1318/1322|2000"
   ],
   "wake_kind": "down",
-  "wake_pending": false
+  "wake_pending": true
  }
 }
