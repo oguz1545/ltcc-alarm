@@ -13,7 +13,7 @@
   ]
  },
  "alarm": {
-  "acked": false,
+  "acked": true,
   "alert_prev": 800,
   "alert_start": 1797191732,
   "fail": 0,
@@ -84,6 +84,6 @@
    "TEMPO||1318/1322|2000"
   ],
   "wake_kind": "up",
-  "wake_pending": true
+  "wake_pending": false
  }
 }
