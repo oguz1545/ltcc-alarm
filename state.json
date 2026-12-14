@@ -13,11 +13,11 @@
   ]
  },
  "alarm": {
-  "acked": true,
-  "alert_prev": 2500,
-  "alert_start": 1797238577,
+  "acked": false,
+  "alert_prev": 4000,
+  "alert_start": 1797267378,
   "fail": 0,
-  "feed_obs": "141626Z",
+  "feed_obs": "141650Z",
   "feed_taf": "LTCC 141552Z 1415/1512",
   "hb_done": [
    "2026-12-12-5",
@@ -28,12 +28,12 @@
    "2026-12-14-14"
   ],
   "hourly_ok": "2026-12-14-18",
-  "last_obs": "141626Z",
-  "last_sent": 1797238577,
-  "last_vis": 4000,
-  "level": 0,
+  "last_obs": "141650Z",
+  "last_sent": 1797267378,
+  "last_vis": 1500,
+  "level": 2,
   "mgm_fail": 0,
-  "mgm_last": 1797267032,
+  "mgm_last": 1797267377,
   "mgm_seen": [
    "90839|-|-|2026-12-10T18:22:47.793",
    "90838|-|-|2026-12-10T18:18:44.983",
@@ -94,7 +94,7 @@
    "BECMG||1417/1420|1200",
    "BECMG||1420/1423|300"
   ],
-  "wake_kind": "recovered",
-  "wake_pending": false
+  "wake_kind": "down",
+  "wake_pending": true
  }
 }
