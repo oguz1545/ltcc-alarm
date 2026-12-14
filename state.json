@@ -17,7 +17,7 @@
   "alert_prev": 4000,
   "alert_start": 1797267378,
   "fail": 0,
-  "feed_obs": "141701Z",
+  "feed_obs": "141705Z",
   "feed_taf": "LTCC 141702Z 1418/1518",
   "hb_done": [
    "2026-12-12-5",
@@ -28,9 +28,9 @@
    "2026-12-14-14"
   ],
   "hourly_ok": "2026-12-14-18",
-  "last_obs": "141701Z",
+  "last_obs": "141705Z",
   "last_sent": 1797267662,
-  "last_vis": 1200,
+  "last_vis": 1000,
   "level": 2,
   "mgm_fail": 0,
   "mgm_last": 1797267977,
