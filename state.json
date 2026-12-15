@@ -18,7 +18,7 @@
   "alert_start": 1797335779,
   "fail": 0,
   "feed_obs": "151650Z",
-  "feed_taf": "LTCC 151040Z 1512/1612",
+  "feed_taf": "LTCC 151640Z 1518/1618",
   "hb_done": [
    "2026-12-13-5",
    "2026-12-13-14",
@@ -41,7 +41,6 @@
   ],
   "repeats": 3,
   "taf_keys": [
-   "TEMPO||1103/1106|1600",
    "TEMPO|PROB40|1021/1024|2000",
    "TEMPO||1100/1103|800",
    "TEMPO||1103/1106|800",
@@ -100,7 +99,8 @@
    "TEMPO|PROB40|1600/1603|400",
    "TEMPO|PROB40|1603/1606|400",
    "BASE||1512/1612|2000",
-   "TEMPO|PROB30|1520/1524|1200"
+   "TEMPO|PROB30|1520/1524|1200",
+   "TEMPO||1518/1521|2500"
   ],
   "wake_kind": "recovered",
   "wake_pending": true
