@@ -17,7 +17,7 @@
   "alert_prev": 1000,
   "alert_start": 1797268588,
   "fail": 0,
-  "feed_obs": "150450Z",
+  "feed_obs": "150520Z",
   "feed_taf": "LTCC 150440Z 1506/1606",
   "hb_done": [
    "2026-12-12-14",
@@ -28,7 +28,7 @@
    "2026-12-15-5"
   ],
   "hourly_ok": "2026-12-14-18",
-  "last_obs": "150450Z",
+  "last_obs": "150520Z",
   "last_sent": 1797268945,
   "last_vis": 200,
   "level": 4,
