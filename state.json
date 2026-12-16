@@ -17,7 +17,7 @@
   "alert_prev": 3000,
   "alert_start": 1797416785,
   "fail": 0,
-  "feed_obs": "161520Z",
+  "feed_obs": "161550Z",
   "feed_taf": "LTCC 161040Z 1612/1712",
   "hb_done": [
    "2026-12-14-5",
@@ -28,7 +28,7 @@
    "2026-12-16-14"
   ],
   "hourly_ok": "2026-12-16-18",
-  "last_obs": "161520Z",
+  "last_obs": "161550Z",
   "last_sent": 1797416785,
   "last_vis": 9999,
   "level": 0,
