@@ -13,11 +13,11 @@
   ]
  },
  "alarm": {
-  "acked": true,
-  "alert_prev": 400,
-  "alert_start": 1797399635,
+  "acked": false,
+  "alert_prev": 600,
+  "alert_start": 1797400581,
   "fail": 0,
-  "feed_obs": "160536Z",
+  "feed_obs": "160550Z",
   "feed_taf": "LTCC 160440Z 1606/1706",
   "hb_done": [
    "2026-12-13-14",
@@ -28,10 +28,10 @@
    "2026-12-16-5"
   ],
   "hourly_ok": "2026-12-15-20",
-  "last_obs": "160536Z",
-  "last_sent": 1797399635,
-  "last_vis": 600,
-  "level": 3,
+  "last_obs": "160550Z",
+  "last_sent": 1797400581,
+  "last_vis": 1200,
+  "level": 2,
   "mgm_fail": 0,
   "mgm_last": 1797400344,
   "mgm_seen": [
@@ -103,6 +103,6 @@
    "TEMPO|PROB40|1703/1706|2500"
   ],
   "wake_kind": "up",
-  "wake_pending": false
+  "wake_pending": true
  }
 }
