@@ -17,7 +17,7 @@
   "alert_prev": 3000,
   "alert_start": 1797416785,
   "fail": 0,
-  "feed_obs": "181520Z",
+  "feed_obs": "181550Z",
   "feed_taf": "LTCC 181040Z 1812/1912",
   "hb_done": [
    "2026-12-16-5",
@@ -28,7 +28,7 @@
    "2026-12-18-14"
   ],
   "hourly_ok": "2026-12-18-18",
-  "last_obs": "181520Z",
+  "last_obs": "181550Z",
   "last_sent": 1797416785,
   "last_vis": 10000,
   "level": 0,
