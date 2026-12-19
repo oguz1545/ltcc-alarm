@@ -18,7 +18,7 @@
   "alert_start": 1797416785,
   "fail": 0,
   "feed_obs": "192250Z",
-  "feed_taf": "LTCC 191640Z 1918/2018",
+  "feed_taf": "LTCC 192240Z 2000/2024",
   "hb_done": [
    "2026-12-17-5",
    "2026-12-17-14",
@@ -41,7 +41,6 @@
   ],
   "repeats": 0,
   "taf_keys": [
-   "TEMPO||1202/1206|2000",
    "TEMPO||1200/1204|800",
    "TEMPO||1204/1208|1200",
    "TEMPO||1206/1209|2000",
@@ -100,7 +99,8 @@
    "TEMPO|PROB30|1709/1713|2500",
    "TEMPO|PROB40|1923/2002|2500",
    "TEMPO|PROB40|2002/2006|1200",
-   "TEMPO|PROB40|2000/2004|2500"
+   "TEMPO|PROB40|2000/2004|2500",
+   "TEMPO|PROB40|2003/2006|2500"
   ],
   "wake_kind": "recovered",
   "wake_pending": false
