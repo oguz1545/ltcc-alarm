@@ -17,7 +17,7 @@
   "alert_prev": 3000,
   "alert_start": 1797416785,
   "fail": 0,
-  "feed_obs": "190720Z",
+  "feed_obs": "190750Z",
   "feed_taf": "LTCC 190440Z 1906/2006",
   "hb_done": [
    "2026-12-16-14",
@@ -28,7 +28,7 @@
    "2026-12-19-5"
   ],
   "hourly_ok": "2026-12-19-10",
-  "last_obs": "190720Z",
+  "last_obs": "190750Z",
   "last_sent": 1797416785,
   "last_vis": 10000,
   "level": 0,
