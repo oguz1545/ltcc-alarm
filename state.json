@@ -17,7 +17,7 @@
   "alert_prev": 3000,
   "alert_start": 1797416785,
   "fail": 0,
-  "feed_obs": "251850Z",
+  "feed_obs": "251920Z",
   "feed_taf": "LTCC 251640Z 2518/2618",
   "hb_done": [
    "2026-12-23-5",
@@ -28,7 +28,7 @@
    "2026-12-25-14"
   ],
   "hourly_ok": "2026-12-25-22",
-  "last_obs": "251850Z",
+  "last_obs": "251920Z",
   "last_sent": 1797416785,
   "last_vis": 10000,
   "level": 0,
