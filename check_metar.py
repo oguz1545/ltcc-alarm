@@ -4,9 +4,11 @@ import datetime
 import html as html_lib
 import json
 import os
+import random
 import re
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -26,6 +28,8 @@ HEARTBEAT_HOURS_UTC = (5, 14)      # Yönetici konusuna günde 2 kez "çalışı
 FAIL_ALERT_COUNT = 10              # Veri art arda bu kadar kez alınamazsa yöneticiye yüksek öncelikli uyarı
 HOURLY_ALIVE_TO = "alarm"          # Saatlik "alarm sistemi aktif" mesajı: "alarm" = ortak konu (herkes görür), "admin" = sadece yönetici, "off" = kapalı
 MGM_CHECK_SECONDS = 240            # MGM ihbar sayfası en sık bu aralıkla kontrol edilir (siteyi yormamak için)
+CEIL_FT = 1000                     # Bulut tavanı (BKN/OVC/VV) eşiği, FEET. Eşiğin kendisi de DAHİLDİR (BKN010 = 1000 ft = alarm)
+NOTIFY_ATTEMPTS = 3                # Bildirim gönderimi başarısız olursa (örn. 429) kaç kez denensin
 MGM_FAIL_ALERT = 15                # MGM sayfası art arda bu kadar kez okunamazsa yöneticiye 1 kez haber ver
 # =====================================================================
 
@@ -56,8 +60,14 @@ def is_system_enabled():
 
 
 # ----------------------------------------------------------------- ağ yardımcıları
-def http_get(url, timeout=20):
-    req = urllib.request.Request(url, headers=UA)
+NTFY_TOKEN = os.environ.get("NTFY_TOKEN", "").strip()   # isteğe bağlı: ntfy.sh hesabının erişim anahtarı
+_sleep = time.sleep
+_POLL_CACHE = {}
+_NTFY_BLOCKED = {"v": False}      # bir çalışmada ntfy kalıcı reddederse diğer bildirimler için boşuna beklenmez
+
+
+def http_get(url, timeout=20, headers=None):
+    req = urllib.request.Request(url, headers={**UA, **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = r.read()
         charset = r.headers.get_content_charset() or "utf-8"
@@ -67,14 +77,24 @@ def http_get(url, timeout=20):
         return raw.decode("cp1254", errors="replace")      # Türkçe eski sayfalar için
 
 
+def _ntfy_get(url, timeout=10):
+    if NTFY_TOKEN:
+        return http_get(url, timeout=timeout, headers={"Authorization": f"Bearer {NTFY_TOKEN}"})
+    return http_get(url, timeout=timeout)
+
+
 def ACK_BTN():
     return {"action": "http", "label": "Tamam👍", "url": f"https://ntfy.sh/{ACK_TOPIC}",
             "method": "POST", "body": "tamam", "clear": True}
 
 
 def notify(topic, title, message, priority=3, tags=None, actions=None, click=None):
+    """True = gönderildi (ya da konu tanımsız). False = tüm denemeler başarısız oldu.
+    Hata durumunda programı ÇÖKERTMEZ: 429/5xx için bekleyip yeniden dener."""
     if not topic:
-        return
+        return True
+    if _NTFY_BLOCKED["v"]:
+        return False
     payload = {"topic": topic, "title": title,
                "message": message.encode("utf-8")[:3900].decode("utf-8", errors="ignore"),
                "priority": priority, "tags": tags or []}
@@ -82,16 +102,37 @@ def notify(topic, title, message, priority=3, tags=None, actions=None, click=Non
         payload["actions"] = actions
     if click:
         payload["click"] = click
-    req = urllib.request.Request(
-        "https://ntfy.sh/", data=json.dumps(payload).encode("utf-8"),
-        headers={**UA, "Content-Type": "application/json"}, method="POST")
-    urllib.request.urlopen(req, timeout=20).read()
+    data = json.dumps(payload).encode("utf-8")
+    headers = {**UA, "Content-Type": "application/json"}
+    if NTFY_TOKEN:
+        headers["Authorization"] = f"Bearer {NTFY_TOKEN}"
+    for attempt in range(1, NOTIFY_ATTEMPTS + 1):
+        wait = 2 * attempt
+        try:
+            req = urllib.request.Request("https://ntfy.sh/", data=data, headers=headers, method="POST")
+            urllib.request.urlopen(req, timeout=20).read()
+            for k in [k for k in _POLL_CACHE if k[0] == topic]:
+                del _POLL_CACHE[k]
+            return True
+        except urllib.error.HTTPError as e:
+            print(f"ntfy hatası {e.code} (deneme {attempt}/{NOTIFY_ATTEMPTS})")
+            if e.code not in (429, 500, 502, 503, 504):
+                return False
+            ra = ((e.headers.get("Retry-After") if e.headers else "") or "").strip()
+            if ra.isdigit():
+                wait = min(int(ra), 15)
+        except Exception as e:
+            print(f"ntfy gönderim hatası: {e} (deneme {attempt}/{NOTIFY_ATTEMPTS})")
+        if attempt < NOTIFY_ATTEMPTS:
+            _sleep(wait + random.random())
+    _NTFY_BLOCKED["v"] = True                               # bu çalışmanın geri kalanında tekrar deneme
+    return False
 
 
 def check_ack(since_epoch):
     """Biri 'Tamam👍'a bastı mı? (basılınca ack konusuna mesaj düşer)"""
     try:
-        txt = http_get(f"https://ntfy.sh/{ACK_TOPIC}/json?poll=1&since={since_epoch}")
+        txt = _ntfy_get(f"https://ntfy.sh/{ACK_TOPIC}/json?poll=1&since={since_epoch}")
     except Exception as e:
         print("Onay kontrol hatası:", e)
         return False
@@ -106,14 +147,19 @@ def check_ack(since_epoch):
 
 def already_sent(topic, needle, title_has=None, title_not=None, window=3600):
     """Son 1 saatte bu konuya, içinde `needle` geçen aynı bildirim zaten gönderilmiş mi?
-    (İki çalışma üst üste binse ya da durum dosyası eski kalsa bile çift bildirimi engeller.)"""
+    (İki çalışma üst üste binse ya da durum dosyası eski kalsa bile çift bildirimi engeller.)
+    Aynı çalışmada aynı konuya yapılan sorgular önbelleğe alınır (istek sayısını azaltır)."""
     if not topic or not needle:
         return False
-    try:
-        txt = http_get(f"https://ntfy.sh/{topic}/json?poll=1&since={int(time.time()) - window}", timeout=10)
-    except Exception as e:
-        print("Çift bildirim kontrolü yapılamadı:", e)
-        return False
+    key = (topic, window)
+    txt = _POLL_CACHE.get(key)
+    if txt is None:
+        try:
+            txt = _ntfy_get(f"https://ntfy.sh/{topic}/json?poll=1&since={int(time.time()) - window}")
+        except Exception as e:
+            print("Çift bildirim kontrolü yapılamadı:", e)
+            return False
+        _POLL_CACHE[key] = txt
     for line in txt.splitlines():
         try:
             j = json.loads(line)
@@ -169,29 +215,44 @@ def tr_str(dt):
 
 
 # ----------------------------------------------------------------- METAR / TAF / İHBAR çekme
+REPORT_TYPE = {}
+
+
+def report_type(metar):
+    """'METAR' ya da 'SPECI'. Kaynak belirtmediyse: LTCC rutin raporları :20 ve :50'de yayınlanır, diğerleri SPECI."""
+    obs = metar.split()[1]
+    t = REPORT_TYPE.get(obs)
+    if t:
+        return t
+    m = re.fullmatch(r"\d{4}(\d{2})Z", obs)
+    return "METAR" if m and m.group(1) in ("20", "50") else "SPECI"
+
+
 def get_metar():
     """İki kaynaktan okur, TAF satırlarını eler, EN YENİ gözlemi (METAR/SPECI) döndürür."""
     now = utcnow()
     reports = []
     try:
         txt = http_get(f"https://aviationweather.gov/api/data/metar?ids={STATION}&format=raw&hours=3")
-        reports += re.findall(rf"{STATION} \d{{6}}Z[^\n]*", txt)
+        reports += [(m[1] or "", m[2]) for m in re.finditer(rf"(?:\b(METAR|SPECI)\s+)?({STATION} \d{{6}}Z[^\n]*)", txt)]
     except Exception as e:
         print("Resmi METAR kaynağı hatası:", e)
     try:
         html = http_get(f"https://tr.allmetsat.com/metar-taf/turkiye.php?icao={STATION}")
-        reports += re.findall(rf"{STATION} \d{{6}}Z[^\n<]*", html)
+        reports += [(m[1] or "", m[2]) for m in re.finditer(rf"(?:\b(METAR|SPECI)\s+)?({STATION} \d{{6}}Z[^\n<]*)", html)]
     except Exception as e:
         print("Yedek METAR kaynağı hatası:", e)
     best, best_t = None, None
-    for r in reports:
+    for typ, r in reports:
         r = r.strip()
         parts = r.split()
         if len(parts) > 2 and re.fullmatch(r"\d{4}/\d{4}", parts[2]):
-            continue
+            continue                                    # bu bir TAF
         t = _obs_key(r, now)
         if t is None or t > now + datetime.timedelta(hours=1):
             continue
+        if typ:
+            REPORT_TYPE[parts[1]] = typ
         if best_t is None or t > best_t:
             best, best_t = r, t
     if not best:
@@ -324,6 +385,110 @@ def vis_from_tokens(tokens):
 
 def parse_visibility(metar):
     return vis_from_tokens(metar.split()[2:])
+
+
+# --- RVR (pist görüş mesafesi): R34/0350D, R16/0350N, R24L/0950V1100U, R16/P2000, R16/M0050, R16////// (ölçülemiyor)
+RVR_RE = re.compile(r"R(\d{2}[LCR]?)/([PM]?)(\d{4})(?:V([PM]?)(\d{4}))?([UDN]?)")
+RVR_NA_RE = re.compile(r"R(\d{2}[LCR]?)/+")
+RVR_TREND_TR = {"U": "artıyor", "D": "azalıyor", "N": "değişmiyor"}
+
+
+def parse_rvr(tokens):
+    out = []
+    for tok in tokens:
+        if tok in ("RMK", "NOSIG", "TEMPO", "BECMG"):
+            break
+        m = RVR_RE.fullmatch(tok)
+        if m:
+            lo = int(m[3])
+            hi = int(m[5]) if m[5] else None
+            out.append({"rwy": m[1], "prefix": m[2], "lo": lo, "hi": hi, "trend": m[6],
+                        "val": lo if m[2] != "P" else None})      # 'P' (şundan fazla) değeri sınırlayıcı sayılmaz
+            continue
+        m = RVR_NA_RE.fullmatch(tok)
+        if m:
+            out.append({"rwy": m[1], "prefix": "", "lo": None, "hi": None, "trend": "", "val": None, "na": True})
+    return out
+
+
+# --- Bulut: FEW/SCT/BKN/OVC + yükseklik (yüzlerce feet), VV = dikey görüş. TAVAN = en alçak BKN, OVC ya da VV.
+CLOUD_RE = re.compile(r"(FEW|SCT|BKN|OVC)(\d{3})(CB|TCU)?")
+VV_RE = re.compile(r"VV(\d{3})")
+COVER_TR = {"BKN": "parçalı", "OVC": "kapalı", "VV": "dikey görüş"}
+
+
+def parse_clouds(tokens):
+    layers, vv = [], None
+    for tok in tokens:
+        if tok in ("RMK", "NOSIG", "TEMPO", "BECMG"):
+            break
+        m = CLOUD_RE.fullmatch(tok)
+        if m:
+            layers.append({"cover": m[1], "ft": int(m[2]) * 100, "tok": tok})
+            continue
+        m = VV_RE.fullmatch(tok)
+        if m:
+            vv = {"cover": "VV", "ft": int(m[1]) * 100, "tok": tok}
+    cands = [l for l in layers if l["cover"] in ("BKN", "OVC")] + ([vv] if vv else [])
+    ceil = min(cands, key=lambda l: l["ft"]) if cands else None
+    return layers, ceil
+
+
+def parse_obs(metar):
+    """Görüş + RVR + bulut tavanı. 'eff' = alarmda kullanılan ESAS görüş değeri (görüş ve en düşük RVR'den küçük olan)."""
+    toks = metar.split()[2:]
+    vis = vis_from_tokens(toks)
+    rvr = parse_rvr(toks)
+    vals = [r["val"] for r in rvr if r["val"] is not None]
+    rvr_min = min(vals) if vals else None
+    eff, src = vis, "vis"
+    if vis is not None and rvr_min is not None and rvr_min < vis:
+        eff, src = rvr_min, "rvr"
+    layers, ceil = parse_clouds(toks)
+    return {"vis": vis, "rvr": rvr, "rvr_min": rvr_min, "eff": eff, "src": src,
+            "clouds": layers, "ceil_ft": ceil["ft"] if ceil else None,
+            "ceil_tok": ceil["tok"] if ceil else "", "ceil_cover": ceil["cover"] if ceil else ""}
+
+
+def ceil_is_low(info):
+    return info["ceil_ft"] is not None and info["ceil_ft"] <= CEIL_FT
+
+
+def cloud_lines(info, only_low=False):
+    c = info["ceil_ft"]
+    if c is None:
+        return []
+    low = c <= CEIL_FT
+    if only_low and not low:
+        return []
+    return [f"TAVAN: {info['ceil_tok']} ({c} ft, {COVER_TR.get(info['ceil_cover'], '')})"
+            + (f" ⚠️ {CEIL_FT} ft ve altı" if low else "")]
+
+
+def rvr_lines(info):
+    if not info["rvr"]:
+        return []
+    parts = []
+    for r in info["rvr"]:
+        if r.get("na"):
+            parts.append(f"R{r['rwy']} ölçülemiyor")
+            continue
+        if r["hi"] is not None:
+            v = f"{r['lo']}–{r['hi']}"
+        elif r["prefix"] == "M":
+            v = f"<{r['lo']}"
+        elif r["prefix"] == "P":
+            v = f">{r['lo']}"
+        else:
+            v = f"{r['lo']}"
+        tr = RVR_TREND_TR.get(r["trend"], "")
+        parts.append(f"R{r['rwy']} {v} m" + (f" ({tr})" if tr else ""))
+    return ["RVR: " + " • ".join(parts)]
+
+
+def rvr_suffix(metar, vis):
+    info = parse_obs(metar)
+    return " (RVR)" if info["src"] == "rvr" and info["eff"] == vis else ""
 
 
 def parse_taf(taf):
@@ -502,7 +667,15 @@ def build_body(vis, prev, metar, taf, now, extra=None):
     bl = band_line(vis)
     if bl:
         lines.append(bl)
-    lines.append(f"GÖRÜŞ: {vis} m {ARROW[d]}" + (f" (önceki: {prev} m)" if prev is not None else ""))
+    arrow_part = f"{ARROW[d]}" + (f" (önceki: {prev} m)" if prev is not None else "")
+    info = parse_obs(metar)
+    if info["rvr"]:
+        lines.append(f"GÖRÜŞ: {info['vis']} m")
+        lines += rvr_lines(info)
+        lines.append(f"ESAS DEĞER: {vis} m ({'RVR' if info['src'] == 'rvr' else 'görüş'}) {arrow_part}")
+    else:
+        lines.append(f"GÖRÜŞ: {vis} m {arrow_part}")
+    lines += cloud_lines(info)
     obs_dt = _obs_key(metar, now)
     lines += ["", f"METAR/SPECI (TSİ {(obs_dt + TR_OFFSET).strftime('%H.%M')}):" if obs_dt else "METAR/SPECI:",
               metar, ""]
@@ -510,37 +683,50 @@ def build_body(vis, prev, metar, taf, now, extra=None):
     return "\n".join(lines)
 
 
-def send_wake(kind, vis, prev, metar, taf, repeat=False, topic=None, title_prefix=""):
-    """UYANDIRMA bildirimi: kind = 'down' (aşağı eşik geçişi), 'up' (yukarı eşik geçişi, hâlâ 3000 m altı)
-    ya da 'recovered' (3000 m üstüne çıktı). Başlıktaki anahtar kelime makroyu tetikler."""
+CEIL_WORD = {"down": "TAVAN DÜŞTÜ", "up": "TAVAN DÜZELDİ"}
+
+
+def send_wake(kind, vis, prev, metar, taf, repeat=False, topic=None, title_prefix="", ceil_kind=None):
+    """UYANDIRMA bildirimi. kind: 'down' / 'up' / 'recovered' (görüş eşik geçişi) ve/veya ceil_kind: 'down' / 'up'
+    (bulut tavanı 1000 ft eşiği geçişi). Başlıktaki anahtar kelimeler makroyu tetikler."""
     now = utcnow()
-    word = WAKE_WORD[kind]
-    arrow = ARROW["down" if kind == "down" else "up"]
-    title = f"{title_prefix}{arrow} {STATION} {word}: {vis} m"
-    crossed = crossed_levels(prev, vis)
-    if kind == "recovered":
-        extra = (f"Görüş {TOP} m'nin üstüne çıktı. Bundan sonra {TOP} m üstündeki küçük değişiklikler "
-                 f"bildirilmez; tekrar {TOP} m ve altına inerse haber verilir.")
-    elif crossed:
-        yon = "Aşağı" if kind == "down" else "Yukarı"
-        extra = f"{yon} yönlü eşik geçişi: " + ", ".join(f"{t} m" for t in crossed)
-    else:
-        extra = None
-    body = build_body(vis, prev, metar, taf, now, extra=extra)
+    info = parse_obs(metar)
+    if kind is None and ceil_kind is None:
+        kind = "down"
+    parts, extras = [], []
+    if kind:
+        arrow = ARROW["down" if kind == "down" else "up"]
+        parts.append(f"{arrow} {STATION} {WAKE_WORD[kind]}: {vis} m{rvr_suffix(metar, vis)}")
+        crossed = crossed_levels(prev, vis)
+        if kind == "recovered":
+            extras.append(f"Görüş {TOP} m'nin üstüne çıktı. Bundan sonra {TOP} m üstündeki küçük değişiklikler "
+                          f"bildirilmez; tekrar {TOP} m ve altına inerse haber verilir.")
+        elif crossed:
+            extras.append(("Aşağı" if kind == "down" else "Yukarı") + " yönlü eşik geçişi: "
+                          + ", ".join(f"{t} m" for t in crossed))
+    if ceil_kind:
+        c_arrow = ARROW["down" if ceil_kind == "down" else "up"]
+        ctext = (f"{info['ceil_tok']} ({info['ceil_ft']} ft)" if info["ceil_ft"] is not None else "bulut tavanı yok")
+        parts.append(("" if kind else f"{c_arrow} {STATION} ") + f"{CEIL_WORD[ceil_kind]}: {ctext}")
+        extras.append(f"Bulut tavanı eşiği: {CEIL_FT} ft ({'aşağı' if ceil_kind == 'down' else 'yukarı'} yönlü geçiş; BKN/OVC/VV, eşik dahil)")
+    title = title_prefix + " • ".join(parts)
+    body = build_body(vis, prev, metar, taf, now, extra="\n".join(extras) or None)
     if repeat:
         title = f"⚠️ GÖRMEMİŞ OLABİLİRSİNİZ — {title}"
         body = "Bu uyarı henüz onaylanmadı. Tamam👍 butonuna basılınca tekrarlar durur.\n\n" + body
-    notify(topic or ALARM_TOPIC, title, body, 5, [], [ACK_BTN()])
+    return notify(topic or ALARM_TOPIC, title, body, 5, [], [ACK_BTN()])
 
 
 def send_update(vis, prev, metar, taf, topic=None, title_prefix=""):
-    """Eşik geçişi OLMAYAN, 3000 m altındaki yeni rapor: sadece bilgi. Anahtar kelime YOK, uyandırmaz."""
+    """Eşik geçişi OLMAYAN ama kötü hava sürüyor (görüş ≤ 3000 m ve/veya tavan ≤ 1000 ft): sadece bilgi. Anahtar kelime YOK."""
     now = utcnow()
+    info = parse_obs(metar)
     d = dir_of(vis, prev)
     word = {"down": "azaldı", "up": "arttı", "same": "aynı", "none": "güncel"}[d]
-    title = f"{title_prefix}{ARROW[d]} {STATION} görüş güncellemesi: {vis} m ({word})"
+    csfx = f" • tavan {info['ceil_tok']} ({info['ceil_ft']} ft)" if ceil_is_low(info) else ""
+    title = f"{title_prefix}{ARROW[d]} {STATION} görüş güncellemesi: {vis} m{rvr_suffix(metar, vis)} ({word}){csfx}"
     body = build_body(vis, prev, metar, taf, now, extra="Eşik geçişi yok: sadece bilgi.")
-    notify(topic or ALARM_TOPIC, title, body, 4, [])
+    return notify(topic or ALARM_TOPIC, title, body, 4, [])
 
 
 # ----------------------------------------------------------------- durum dosyası
@@ -548,7 +734,8 @@ def default_state():
     return {"level": 0, "acked": False, "alert_start": 0, "last_sent": 0, "alert_prev": None,
             "last_obs": "", "last_vis": None, "taf_keys": [], "hb_done": [], "fail": 0,
             "feed_obs": "", "feed_taf": "", "mgm_seen": [], "hourly_ok": "", "mgm_last": 0, "mgm_fail": 0,
-            "repeats": 0, "wake_pending": False, "wake_kind": ""}
+            "repeats": 0, "wake_pending": False, "wake_kind": "", "last_metar": "",
+            "last_ceil": None, "wake_ceil": "", "feed_vis": None}
 
 
 def load_all():
@@ -567,7 +754,7 @@ def save_all(data):
 
 # ----------------------------------------------------------------- ana mantık
 def maybe_send_alive(st, vis):
-    """Eşiğin üstündeyken, her ALIVE_EVERY_HOURS saatte bir 'alarm sistemi aktif' mesajı."""
+    """Kötü hava yokken, her ALIVE_EVERY_HOURS saatte bir 'alarm sistemi aktif' mesajı."""
     now = utcnow()
     local = now + TR_OFFSET
     slot = f"{local.strftime('%Y-%m-%d')}-{local.hour // ALIVE_EVERY_HOURS * ALIVE_EVERY_HOURS:02d}"
@@ -587,8 +774,8 @@ def maybe_send_alive(st, vis):
 
 
 def handle_metar(st, metar, vis, taf):
-    """Mantık: görüş eşik bantları arasında YER DEĞİŞTİRİRSE (aşağı ya da yukarı) UYANDIRMA bildirimi,
-    aynı bant içindeki 3000 m altı raporlar sadece BİLGİ, 3000 m üstü raporlar sessiz."""
+    """Mantık: görüş eşik bantları arasında YER DEĞİŞTİRİRSE (aşağı ya da yukarı) ya da bulut tavanı 1000 ft eşiğini
+    geçerse UYANDIRMA bildirimi; kötü hava sürerken eşik geçişi olmayan raporlar sadece BİLGİ; kötü hava yoksa sessiz."""
     now = utcnow()
     obs = metar.split()[1]
     if st["last_obs"]:
@@ -600,6 +787,10 @@ def handle_metar(st, metar, vis, taf):
     prev = st["last_vis"]
     lvl = level_of(vis)
     old = level_of(prev) if prev is not None else 0
+    info = parse_obs(metar)
+    ceil_low = ceil_is_low(info)
+    last_ceil = st.get("last_ceil")
+    old_low = last_ceil is not None and last_ceil <= CEIL_FT
     now_ts = int(time.time())
 
     if new_report:
@@ -608,29 +799,41 @@ def handle_metar(st, metar, vis, taf):
             kind = "down"
         elif lvl < old:
             kind = "recovered" if lvl == 0 else "up"
-        if kind:                                          # UYANDIRMA olayı
+        ceil_kind = "down" if (ceil_low and not old_low) else "up" if (old_low and not ceil_low) else None
+        if kind or ceil_kind:                             # UYANDIRMA olayı
+            ok = True
             if not already_sent(ALARM_TOPIC, metar, title_not="GÖRMEMİŞ"):
-                send_wake(kind, vis, prev, metar, taf)
-            st.update(acked=False, alert_start=now_ts, last_sent=now_ts, alert_prev=prev,
-                      repeats=0, wake_pending=True, wake_kind=kind)
-        elif lvl > 0:                                     # eşik altında ama bant aynı: sadece bilgi
+                ok = send_wake(kind, vis, prev, metar, taf, ceil_kind=ceil_kind)
+            if ok is False:
+                print("Uyandırma bildirimi gönderilemedi, bir sonraki çalışmada tekrar denenecek.")
+                return                                    # durum güncellenmez: aynı rapor yeniden işlenir
+            st.update(acked=False, alert_start=now_ts, last_sent=now_ts, alert_prev=prev, repeats=0,
+                      wake_pending=True, wake_kind=kind or "", wake_ceil=ceil_kind or "")
+        elif lvl > 0 or ceil_low:                         # kötü hava sürüyor ama eşik geçişi yok: sadece bilgi
+            ok = True
             if not already_sent(ALARM_TOPIC, metar, title_has="güncellemesi"):
-                send_update(vis, prev, metar, taf)
+                ok = send_update(vis, prev, metar, taf)
+            if ok is False:
+                print("Bilgi bildirimi gönderilemedi, bir sonraki çalışmada tekrar denenecek.")
+                return
             st["wake_pending"] = False
     elif st["wake_pending"] and not st["acked"] and st["repeats"] < MAX_REPEATS:
         if check_ack(st["alert_start"]):                  # biri Tamam👍'a bastı
             st.update(acked=True, wake_pending=False)
         elif time.time() - st["last_sent"] >= REPEAT_MIN_SECONDS:
-            send_wake(st["wake_kind"] or "down", vis, st["alert_prev"], metar, taf, repeat=True)
-            st.update(last_sent=int(time.time()), repeats=st["repeats"] + 1)
+            ok = send_wake(st["wake_kind"] or None, vis, st["alert_prev"], metar, taf, repeat=True,
+                           ceil_kind=st.get("wake_ceil") or None)
+            if ok is not False:
+                st.update(last_sent=int(time.time()), repeats=st["repeats"] + 1)
 
     st["level"] = lvl
-    st.update(last_obs=obs, last_vis=vis)
-    if lvl == 0:
+    st.update(last_obs=obs, last_vis=vis, last_ceil=info["ceil_ft"])
+    if lvl == 0 and not ceil_low:
         maybe_send_alive(st, vis)
 
 
 def handle_taf(st, taf, cur_vis):
+    """TAF'ta görüşü eşik altına düşüren YENİ bir beklenti çıkarsa tek seferlik haber ver."""
     now = utcnow()
     items = taf_items(taf, now)
     new = [a for a in items if a["low"] and a["key"] not in st["taf_keys"]]
@@ -640,18 +843,21 @@ def handle_taf(st, taf, cur_vis):
     taf_mark = f"TAF yayını: {(taf.split() + ['', ''])[1]}"
     lines = [f"Şu anda anlık görüş: {cur_vis} m" if cur_vis is not None else "", "",
              "TAF beklentisi (TSİ):"] + [a["line"] for a in items] + ["", taf_mark]
+    ok = True
     if not already_sent(ALARM_TOPIC, taf_mark, title_has="TAF:"):
-        notify(ALARM_TOPIC, f"🔮 {STATION} TAF: görüş {low} m bekleniyor", "\n".join(lines).strip(), 4, [])
+        ok = notify(ALARM_TOPIC, f"🔮 {STATION} TAF: görüş {low} m bekleniyor", "\n".join(lines).strip(), 4, [])
+    if ok is False:
+        return
     st["taf_keys"] = (st["taf_keys"] + [a["key"] for a in new])[-60:]
 
 
 def handle_active_feed(st, metar, vis, taf):
-    """Her yeni METAR/SPECI veya TAF güncellemesinde (butonsuz/tekrarsız) bildirim gönderir."""
+    """Aktif akış: yeni METAR/SPECI ve/veya yeni TAF'ı, NEYİN değiştiğini belirterek FEED_TOPIC'e gönderir."""
     if not FEED_TOPIC:
         return
     now = utcnow()
     obs = metar.split()[1]
-    taf_norm = (taf or "").strip()
+    taf_norm = " ".join((taf or "").split())
     new_obs = obs != st.get("feed_obs", "")
     if new_obs and st.get("feed_obs"):                  # kaynak eski bir raporu döndürdüyse yoksay
         a_, b_ = _obs_key(st["feed_obs"], now), _obs_key(obs, now)
@@ -661,25 +867,38 @@ def handle_active_feed(st, metar, vis, taf):
     new_taf = bool(taf_id) and taf_id != st.get("feed_taf", "")
     if not new_obs and not new_taf:
         return
-
     obs_dt = _obs_key(metar, now)
     obs_str = (obs_dt + TR_OFFSET).strftime("%H.%M") if obs_dt else obs
-    lines = [
-        f"GÖRÜŞ: {vis} m",
-        "",
-        *taf_block(taf, now),
-        "",
-        f"METAR/SPECI (TSİ {obs_str}):" if obs_dt else "METAR/SPECI:",
-        metar,
-    ]
-    title = f"📡 {STATION} METAR/TAF: {vis} m"
-    feed_mark = f"Kaynak: {obs} • TAF {(taf_norm.split() + ['', ''])[1] or '-'}"
+    info = parse_obs(metar)
+    rtype = report_type(metar)
+    taf_time = (taf_id.split() + ["", ""])[1] or "-"
+    labels, head = [], []
+    if new_obs:
+        labels.append(f"yeni {rtype}")
+        head.append(f"🆕 Yeni {rtype} yayınlandı (TSİ {obs_str})")
+    if new_taf:
+        labels.append("yeni TAF")
+        head.append(f"🔄 Yeni TAF yayınlandı (TAF {taf_time})")
+    prev_vis = st.get("feed_vis")
+    vis_line = f"GÖRÜŞ: {vis} m"
+    if new_obs and prev_vis is not None and vis != prev_vis:
+        vis_line += f" {ARROW[dir_of(vis, prev_vis)]} (önceki: {prev_vis} m)"
+    lines = head + ["", vis_line, *rvr_lines(info), *cloud_lines(info, only_low=True), "",
+                    *taf_block(taf, now), "",
+                    f"METAR/SPECI (TSİ {obs_str}):" if obs_dt else "METAR/SPECI:", metar]
+    rvr_sfx = f" • RVR {info['rvr_min']} m" if info["rvr_min"] is not None else ""
+    csfx = f" • tavan {info['ceil_ft']} ft" if ceil_is_low(info) else ""
+    title = f"📡 {STATION} {' + '.join(labels)}: {vis} m{rvr_sfx}{csfx}"
+    feed_mark = f"Kaynak: {obs} • TAF {taf_time}"
     lines += ["", feed_mark]
+    ok = True
     if not already_sent(FEED_TOPIC, feed_mark):
-        notify(FEED_TOPIC, title, "\n".join(lines).strip(), 3, [])
-
+        ok = notify(FEED_TOPIC, title, "\n".join(lines).strip(), 3, [])
+    if ok is False:
+        return                                          # durum güncellenmez, sonraki çalışmada tekrar denenir
     if new_obs:
         st["feed_obs"] = obs
+        st["feed_vis"] = vis
     if new_taf:
         st["feed_taf"] = taf_id
 
@@ -709,6 +928,7 @@ def handle_mgm_ihbar(st):
              if w["key"] not in seen
              and not (w["end"] is not None and w["end"] < now - datetime.timedelta(hours=1))]   # süresi çoktan bitmiş eski kayıtlar
 
+    done = []
     for w in fresh:
         tag = "İPTAL" if w["iptal"] else "GÜNCELLEME" if w["guncelleme"] else "YENİ"
         hadise = w["hadise"] or "Belirtilmemiş"
@@ -728,13 +948,17 @@ def handle_mgm_ihbar(st):
             lines.append(f"Hazırlayan: {w['hazirlayan']}")
         mgm_mark = f"Kayıt: {w['key']}"
         lines += ["", mgm_mark]
+        ok = True
         if not already_sent(FEED_TOPIC, mgm_mark, window=6 * 3600):
-            notify(FEED_TOPIC, f"🚨 {w['meydan']} MGM İHBAR ({tag}): {hadise}", "\n".join(lines), 4, [], click=w["url"])
-    if fresh:
-        st["mgm_seen"] = (seen + [w["key"] for w in fresh])[-80:]
+            ok = notify(FEED_TOPIC, f"🚨 {w['meydan']} MGM İHBAR ({tag}): {hadise}", "\n".join(lines), 4, [], click=w["url"])
+        if ok is not False:
+            done.append(w["key"])
+    if done:
+        st["mgm_seen"] = (seen + done)[-80:]
 
 
 def heartbeat(st, metar, vis):
+    """Sadece yönetici konusuna, günde 2 kez 'sistem çalışıyor'."""
     if not ADMIN_TOPIC:
         return
     now = utcnow()
@@ -746,11 +970,13 @@ def heartbeat(st, metar, vis):
     if slot in st["hb_done"]:
         return
     mark = f"Kontrol: {slot}"
+    ok = True
     if not already_sent(ADMIN_TOPIC, mark, window=6 * 3600):
-        notify(ADMIN_TOPIC, "✅ Sistem çalışıyor",
-               f"{STATION} görüş alarmı aktif (eşik {TOP} m).\nSon görüş: {vis} m, seviye: {level_of(vis)}.\n{metar}\n{mark}",
-               2, [])
-    st["hb_done"] = (st["hb_done"] + [x for x in (f"{today}-{h}" for h in due) if x not in st["hb_done"]])[-6:]
+        ok = notify(ADMIN_TOPIC, "✅ Sistem çalışıyor",
+                    f"{STATION} görüş alarmı aktif (eşik {TOP} m).\nSon görüş: {vis} m, seviye: {level_of(vis)}.\n{metar}\n{mark}",
+                    2, [])
+    if ok is not False:
+        st["hb_done"] = (st["hb_done"] + [x for x in (f"{today}-{h}" for h in due) if x not in st["hb_done"]])[-6:]
 
 
 def run_mgm_diagnostic():
@@ -799,14 +1025,19 @@ def run_tests(mode):
     P = "ÖRNEK • "
     send_wake("down", 2800, 4000, metar(2800, " BR"), taf, topic=topic, title_prefix=P)      # 3000 m eşiği geçildi
     send_update(1100, 1200, metar(1100, " BCFG"), taf, topic=topic, title_prefix=P)           # aynı bant: uyandırmaz
-    send_wake("down", 700, 1100, metar(700, " FG"), taf, topic=topic, title_prefix=P)         # 800 m eşiği geçildi
+    send_wake("down", 600, 4000, metar(4000, " R34/0600D R16////// BCFG"), taf, topic=topic, title_prefix=P)   # görüş 4000 ama RVR 600: esas değer RVR
     send_wake("up", 2100, 700, metar(2100), taf, topic=topic, title_prefix=P)                 # yukarı yönlü: 800 ve 2000 geçildi
     send_wake("down", 700, 1100, metar(700, " FG"), taf, repeat=True, topic=topic, title_prefix=P)   # 'görmemiş olabilirsiniz' tekrarı
     send_wake("recovered", 3500, 2100, metar(3500), taf, topic=topic, title_prefix=P)         # 3000 m üstüne çıktı
+    metar_c = lambda v, cl: f"{STATION} {tok(t0)} 23004KT {v} {cl} 08/05 Q1009 NOSIG"
+    send_wake(None, 9999, 9999, metar_c(9999, "FEW005 BKN004"), taf, topic=topic, title_prefix=P, ceil_kind="down")   # sadece tavan düştü
+    send_wake("down", 700, 2500, metar_c(700, "VV003"), taf, topic=topic, title_prefix=P, ceil_kind="down")           # görüş + tavan birlikte
+    send_wake(None, 9999, 9999, metar_c(9999, "BKN020"), taf, topic=topic, title_prefix=P, ceil_kind="up")            # tavan düzeldi
     print("Örnek bildirimler gönderildi:", topic == ADMIN_TOPIC and "yönetici konusu" or "alarm konusu")
 
 
 def main():
+    _NTFY_BLOCKED["v"] = False
     mode = os.environ.get("TEST", "").strip()
     if mode in ("1", "2", "3"):
         run_tests(mode)
@@ -816,6 +1047,7 @@ def main():
         print("Sistem kapalı (SYSTEM_ENABLED=false). İşlem yapılmadı.")
         return
 
+    _POLL_CACHE.clear()
     data = load_all()
     st = {**default_state(), **data.get(STATE_KEY, {})}
     try:
@@ -829,16 +1061,25 @@ def main():
                        f"Veri kaynaklarına art arda {FAIL_ALERT_COUNT} kez ulaşılamadı.", 5, [])
             return
         st["fail"] = 0
-        vis = parse_visibility(metar)
+        now_ = utcnow()
+        last_metar = st.get("last_metar", "")
+        if last_metar and last_metar != metar:             # kaynak eski bir rapor döndürdüyse bilinen en yeniyi kullan
+            a_, b_ = _obs_key(last_metar, now_), _obs_key(metar, now_)
+            if a_ and b_ and b_ < a_:
+                print("Kaynak eski rapor döndürdü, bilinen en yeni rapor kullanılıyor:", metar.split()[1], "->", last_metar.split()[1])
+                metar = last_metar
+        st["last_metar"] = metar
+        info = parse_obs(metar)
+        vis, eff = info["vis"], info["eff"]
         taf = get_taf()
-        print("METAR:", metar, "| görüş (m):", vis)
+        print("METAR:", metar, "| görüş (m):", vis, "| en düşük RVR:", info["rvr_min"], "| esas değer:", eff)
         print("TAF:", taf)
         handle_mgm_ihbar(st)
         if vis is None:
             print("Görüş okunamadı, METAR/TAF adımları atlanıyor.")
             return
-        heartbeat(st, metar, vis)
-        handle_metar(st, metar, vis, taf)
+        heartbeat(st, metar, eff)
+        handle_metar(st, metar, eff, taf)
         handle_active_feed(st, metar, vis, taf)
         if taf:
             handle_taf(st, taf, vis)
