@@ -17,7 +17,7 @@
   "alert_prev": 800,
   "alert_start": 1798264583,
   "fail": 0,
-  "feed_obs": "261820Z",
+  "feed_obs": "261850Z",
   "feed_taf": "LTCC 261640Z 2618/2718",
   "feed_vis": 10000,
   "hb_done": [
@@ -30,7 +30,7 @@
   ],
   "hourly_ok": "2026-12-26-20",
   "last_ceil": null,
-  "last_metar": "LTCC 261850Z VRB02KT CAVOK 08/03 Q1021 NOSIG",
+  "last_metar": "LTCC 261850Z VRB02KT CAVOK 08/03 Q1021 NOSIG RMK RWY16 13003KT 040V190 2AC100 4CI180",
   "last_obs": "261850Z",
   "last_sent": 1798265543,
   "last_vis": 10000,
