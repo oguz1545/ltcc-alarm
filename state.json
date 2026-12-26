@@ -17,7 +17,7 @@
   "alert_prev": 800,
   "alert_start": 1798264583,
   "fail": 0,
-  "feed_obs": "260920Z",
+  "feed_obs": "260950Z",
   "feed_taf": "LTCC 260440Z 2606/2706",
   "hb_done": [
    "2026-12-23-14",
@@ -28,9 +28,9 @@
    "2026-12-26-5"
   ],
   "hourly_ok": "2026-12-26-12",
-  "last_obs": "260920Z",
+  "last_obs": "260950Z",
   "last_sent": 1798265543,
-  "last_vis": 9999,
+  "last_vis": 10000,
   "level": 0,
   "mgm_fail": 1067,
   "mgm_last": 1798278978,
