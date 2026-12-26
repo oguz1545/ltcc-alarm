@@ -14,10 +14,10 @@
  },
  "alarm": {
   "acked": false,
-  "alert_prev": 1000,
-  "alert_start": 1798262788,
+  "alert_prev": 800,
+  "alert_start": 1798264583,
   "fail": 0,
-  "feed_obs": "260520Z",
+  "feed_obs": "260550Z",
   "feed_taf": "LTCC 260440Z 2606/2706",
   "hb_done": [
    "2026-12-23-14",
@@ -27,19 +27,19 @@
    "2026-12-25-14",
    "2026-12-26-5"
   ],
-  "hourly_ok": "2026-12-26-06",
-  "last_obs": "260520Z",
-  "last_sent": 1798263659,
-  "last_vis": 800,
-  "level": 3,
-  "mgm_fail": 1018,
-  "mgm_last": 1798264342,
+  "hourly_ok": "2026-12-26-08",
+  "last_obs": "260550Z",
+  "last_sent": 1798264583,
+  "last_vis": 3200,
+  "level": 0,
+  "mgm_fail": 1019,
+  "mgm_last": 1798264582,
   "mgm_seen": [
    "90839|-|-|2026-12-10T18:22:47.793",
    "90838|-|-|2026-12-10T18:18:44.983",
    "90874|-|-|2026-12-12T01:43:17.013"
   ],
-  "repeats": 3,
+  "repeats": 0,
   "taf_keys": [
    "TEMPO|PROB40|1302/1306|200",
    "TEMPO|PROB40|1218/1222|1200",
@@ -102,7 +102,7 @@
    "BASE||2606/2706|2800",
    "TEMPO|PROB30|2702/2706|1200"
   ],
-  "wake_kind": "down",
+  "wake_kind": "recovered",
   "wake_pending": true
  }
 }
