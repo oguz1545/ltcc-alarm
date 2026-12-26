@@ -35,8 +35,10 @@ jobs:
           NTFY_FEED_TOPIC: ${{ secrets.NTFY_FEED_TOPIC }}
           SYSTEM_ENABLED: ${{ vars.SYSTEM_ENABLED }}
           NTFY_PEOPLE: ${{ secrets.NTFY_PEOPLE }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
         run: python check_metar.py
       - name: Durumu kaydet
+        if: always()          # METAR adımı hata verse bile durum dosyası kaydedilir
         run: |
           git config user.name "metar-bot"
           git config user.email "metar-bot@users.noreply.github.com"
