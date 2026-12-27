@@ -30,7 +30,7 @@
   ],
   "hourly_ok": "2026-12-27-20",
   "last_ceil": 10000,
-  "last_metar": "LTCC 271820Z 07003KT 9999 FEW040 BKN100 09/03 Q1019 NOSIG",
+  "last_metar": "LTCC 271820Z 07003KT 9999 FEW040 BKN100 09/03 Q1019 NOSIG RMK RWY16 01003KT 350V070 2SC040 6AC100",
   "last_obs": "271820Z",
   "last_sent": 1798265543,
   "last_vis": 9999,
