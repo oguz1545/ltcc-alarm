@@ -28,15 +28,15 @@
    "2026-12-26-14",
    "2026-12-27-5"
   ],
-  "hourly_ok": "2026-12-27-08",
+  "hourly_ok": "2026-12-27-10",
   "last_ceil": null,
   "last_metar": "LTCC 270650Z VRB01KT CAVOK 07/03 Q1022 NOSIG RMK RWY16 VRB01KT 5AC100",
   "last_obs": "270650Z",
   "last_sent": 1798265543,
   "last_vis": 10000,
   "level": 0,
-  "mgm_fail": 1319,
-  "mgm_last": 1798354477,
+  "mgm_fail": 1320,
+  "mgm_last": 1798354854,
   "mgm_seen": [
    "90839|-|-|2026-12-10T18:22:47.793",
    "90838|-|-|2026-12-10T18:18:44.983",
