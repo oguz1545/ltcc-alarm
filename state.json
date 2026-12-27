@@ -30,7 +30,7 @@
   ],
   "hourly_ok": "2026-12-27-06",
   "last_ceil": null,
-  "last_metar": "LTCC 270450Z 36003KT 330V030 CAVOK 02/01 Q1021 NOSIG",
+  "last_metar": "LTCC 270450Z 36003KT 330V030 CAVOK 02/01 Q1021 NOSIG RMK RWY16 VRB01KT 2AC100 4CI180",
   "last_obs": "270450Z",
   "last_sent": 1798265543,
   "last_vis": 10000,
