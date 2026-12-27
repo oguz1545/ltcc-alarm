@@ -17,7 +17,7 @@
   "alert_prev": 800,
   "alert_start": 1798264583,
   "fail": 0,
-  "feed_obs": "270350Z",
+  "feed_obs": "270420Z",
   "feed_taf": "LTCC 262240Z 2700/2724",
   "feed_vis": 10000,
   "hb_done": [
@@ -30,7 +30,7 @@
   ],
   "hourly_ok": "2026-12-27-06",
   "last_ceil": null,
-  "last_metar": "LTCC 270420Z 24003KT CAVOK 03/00 Q1021 NOSIG",
+  "last_metar": "LTCC 270420Z 24003KT CAVOK 03/00 Q1021 NOSIG RMK RWY16 00000KT 2AC100 4CI180",
   "last_obs": "270420Z",
   "last_sent": 1798265543,
   "last_vis": 10000,
