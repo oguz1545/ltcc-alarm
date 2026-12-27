@@ -30,7 +30,7 @@
   ],
   "hourly_ok": "2026-12-27-14",
   "last_ceil": null,
-  "last_metar": "LTCC 271220Z 13005KT 090V150 CAVOK 14/01 Q1019 NOSIG",
+  "last_metar": "LTCC 271220Z 13005KT 090V150 CAVOK 14/01 Q1019 NOSIG RMK RWY16 09005KT 060V120 3AC100 5CI200",
   "last_obs": "271220Z",
   "last_sent": 1798265543,
   "last_vis": 10000,
