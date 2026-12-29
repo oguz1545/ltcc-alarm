@@ -32,7 +32,7 @@
   "last_ceil": 3500,
   "last_metar": "LTCC 290850Z 11004KT 070V140 4000 BR SCT002 BKN035 OVC090 08/07 Q1016 NOSIG",
   "last_obs": "290850Z",
-  "last_sent": 1798534705,
+  "last_sent": 1798535064,
   "last_vis": 4000,
   "level": 0,
   "mgm_fail": 1913,
@@ -42,7 +42,7 @@
    "90838|-|-|2026-12-10T18:18:44.983",
    "90874|-|-|2026-12-12T01:43:17.013"
   ],
-  "repeats": 0,
+  "repeats": 1,
   "taf_keys": [
    "BECMG||1316/1319|2000",
    "TEMPO|PROB40|1322/1402|400",
