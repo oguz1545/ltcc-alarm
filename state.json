@@ -17,7 +17,7 @@
   "alert_prev": 2000,
   "alert_start": 1798523787,
   "fail": 0,
-  "feed_obs": "290550Z",
+  "feed_obs": "290620Z",
   "feed_taf": "LTCC 290440Z 2906/3006",
   "feed_vis": 2500,
   "hb_done": [
@@ -30,8 +30,8 @@
   ],
   "hourly_ok": "2026-12-29-06",
   "last_ceil": 3500,
-  "last_metar": "LTCC 290550Z VRB02KT 6000 2500S BCFG FEW002 BKN035 BKN090 06/06 Q1016 NOSIG",
-  "last_obs": "290550Z",
+  "last_metar": "LTCC 290620Z 10004KT 2500 BR SCT002 BKN035 OVC090 06/06 Q1016 NOSIG",
+  "last_obs": "290620Z",
   "last_sent": 1798524754,
   "last_vis": 2500,
   "level": 1,
@@ -107,6 +107,6 @@
   ],
   "wake_ceil": "",
   "wake_kind": "up",
-  "wake_pending": true
+  "wake_pending": false
  }
 }
