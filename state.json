@@ -29,8 +29,8 @@
    "2026-12-29-14"
   ],
   "hourly_ok": "2026-12-30-04",
-  "last_ceil": 3000,
-  "last_metar": "LTCC 300150Z 14005KT 6000 SCT020 BKN030 OVC080 08/06 Q1014 NOSIG",
+  "last_ceil": 3500,
+  "last_metar": "LTCC 300150Z COR 14005KT 6000 SCT015 BKN035 OVC090 08/06 Q1014 NOSIG",
   "last_obs": "300150Z",
   "last_sent": 1798591462,
   "last_vis": 6000,
