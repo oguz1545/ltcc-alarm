@@ -14,12 +14,12 @@
  },
  "alarm": {
   "acked": false,
-  "alert_prev": 3000,
-  "alert_start": 1798590384,
+  "alert_prev": 6000,
+  "alert_start": 1798619192,
   "fail": 0,
-  "feed_obs": "300750Z",
+  "feed_obs": "300820Z",
   "feed_taf": "LTCC 300440Z 3006/3106",
-  "feed_vis": 6000,
+  "feed_vis": 2500,
   "hb_done": [
    "2026-12-27-14",
    "2026-12-28-5",
@@ -30,19 +30,19 @@
   ],
   "hourly_ok": "2026-12-30-10",
   "last_ceil": 3000,
-  "last_metar": "LTCC 300750Z 03003KT 6000 -RA FEW015 BKN030 BKN080 08/07 Q1015 NOSIG",
-  "last_obs": "300750Z",
-  "last_sent": 1798591462,
-  "last_vis": 6000,
-  "level": 0,
-  "mgm_fail": 2190,
-  "mgm_last": 1798618837,
+  "last_metar": "LTCC 300820Z VRB02KT 6000 2500NE -RA FEW015 BKN030 BKN080 08/07 Q1015 NOSIG",
+  "last_obs": "300820Z",
+  "last_sent": 1798619192,
+  "last_vis": 2500,
+  "level": 1,
+  "mgm_fail": 2191,
+  "mgm_last": 1798619190,
   "mgm_seen": [
    "90839|-|-|2026-12-10T18:22:47.793",
    "90838|-|-|2026-12-10T18:18:44.983",
    "90874|-|-|2026-12-12T01:43:17.013"
   ],
-  "repeats": 3,
+  "repeats": 0,
   "taf_keys": [
    "BECMG||1418/1421|1200",
    "BECMG||1421/1424|300",
@@ -106,7 +106,7 @@
    "BECMG||3010/3013|2500"
   ],
   "wake_ceil": "",
-  "wake_kind": "recovered",
+  "wake_kind": "down",
   "wake_pending": true
  }
 }
