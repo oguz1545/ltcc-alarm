@@ -14,12 +14,12 @@
  },
  "alarm": {
   "acked": false,
-  "alert_prev": 4000,
-  "alert_start": 1798561590,
+  "alert_prev": 3000,
+  "alert_start": 1798590384,
   "fail": 0,
-  "feed_obs": "292350Z",
+  "feed_obs": "300020Z",
   "feed_taf": "LTCC 292240Z 3000/3024",
-  "feed_vis": 3000,
+  "feed_vis": 4000,
   "hb_done": [
    "2026-12-27-5",
    "2026-12-27-14",
@@ -28,13 +28,13 @@
    "2026-12-29-5",
    "2026-12-29-14"
   ],
-  "hourly_ok": "2026-12-29-18",
+  "hourly_ok": "2026-12-30-02",
   "last_ceil": 3000,
-  "last_metar": "LTCC 292350Z 13007KT 3000 -RA BR SCT002 BKN030 OVC080 07/07 Q1015 NOSIG",
-  "last_obs": "292350Z",
-  "last_sent": 1798562666,
-  "last_vis": 3000,
-  "level": 1,
+  "last_metar": "LTCC 300020Z 13007KT 4000 BR SCT008 BKN030 OVC080 07/07 Q1015 RERA NOSIG",
+  "last_obs": "300020Z",
+  "last_sent": 1798590384,
+  "last_vis": 4000,
+  "level": 0,
   "mgm_fail": 2095,
   "mgm_last": 1798590289,
   "mgm_seen": [
@@ -42,7 +42,7 @@
    "90838|-|-|2026-12-10T18:18:44.983",
    "90874|-|-|2026-12-12T01:43:17.013"
   ],
-  "repeats": 3,
+  "repeats": 0,
   "taf_keys": [
    "TEMPO||1500/1503|400",
    "TEMPO||1503/1506|400",
@@ -106,7 +106,7 @@
    "TEMPO|PROB40|3013/3017|1600"
   ],
   "wake_ceil": "",
-  "wake_kind": "down",
-  "wake_pending": false
+  "wake_kind": "recovered",
+  "wake_pending": true
  }
 }
