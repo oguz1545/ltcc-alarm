@@ -32,7 +32,7 @@
   "last_ceil": 3000,
   "last_metar": "LTCC 300820Z VRB02KT 6000 2500NE -RA FEW015 BKN030 BKN080 08/07 Q1015 NOSIG",
   "last_obs": "300820Z",
-  "last_sent": 1798619788,
+  "last_sent": 1798620144,
   "last_vis": 2500,
   "level": 1,
   "mgm_fail": 2194,
@@ -42,7 +42,7 @@
    "90838|-|-|2026-12-10T18:18:44.983",
    "90874|-|-|2026-12-12T01:43:17.013"
   ],
-  "repeats": 2,
+  "repeats": 3,
   "taf_keys": [
    "BECMG||1418/1421|1200",
    "BECMG||1421/1424|300",
