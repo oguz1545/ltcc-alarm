@@ -17,7 +17,7 @@
   "alert_prev": 2500,
   "alert_start": 1798620993,
   "fail": 0,
-  "feed_obs": "310150Z",
+  "feed_obs": "310220Z",
   "feed_taf": "LTCC 302240Z 3100/3124",
   "feed_vis": 9999,
   "hb_done": [
@@ -29,14 +29,14 @@
    "2026-12-30-14"
   ],
   "hourly_ok": "2026-12-31-04",
-  "last_ceil": 10000,
-  "last_metar": "LTCC 310150Z 30008KT 9999 SCT040 BKN100 04/00 Q1015 NOSIG",
-  "last_obs": "310150Z",
+  "last_ceil": null,
+  "last_metar": "LTCC 310220Z 30009KT 9999 FEW040 SCT100 04/M00 Q1015 NOSIG",
+  "last_obs": "310220Z",
   "last_sent": 1798622079,
   "last_vis": 9999,
   "level": 0,
-  "mgm_fail": 2406,
-  "mgm_last": 1798683628,
+  "mgm_fail": 2407,
+  "mgm_last": 1798683981,
   "mgm_seen": [
    "90839|-|-|2026-12-10T18:22:47.793",
    "90838|-|-|2026-12-10T18:18:44.983",
